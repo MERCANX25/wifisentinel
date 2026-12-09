@@ -9,7 +9,7 @@
 | **Lisans**   | MIT                                                                             |
 | **Oluşturma**| 2026-12-08                                                                      |
 | **Güncel**   | 2026-12-09                                                                      |
-| **Teknoloji**| Go 1.22+; CGO_ENABLED=0 tek binary                                              |
+| **Teknoloji**| Go 1.27+; CGO_ENABLED=0 tek binary                                              |
 | **Platform** | Linux (doğrulanmış); Windows, macOS (deneysel); amd64 + arm64                  |
 | **Durum**    | Erken geliştirme — günlük kullanım için henüz hazır değil; `docs/ASK.md`.      |
 | **Şablon**   | [mfmx-project-conventions](https://github.com/Mefamex/mfmx-project-conventions) |
@@ -54,7 +54,7 @@
 
 ## 3. Gereksinimler
 
-- Go 1.22+; CGO kapalı. 
+- Go 1.27+; CGO kapalı. 
 - **Linux:** NetworkManager (`nmcli`), `iw`, `rfkill`, `xdg-open`; root gerekmez. 
 - **Windows:** `netsh`, `ipconfig`, `route`; Win11 24H2+ konum izni; yönetici yalnız adaptör/radyo eylemleri. 
 - **macOS:** `networksetup`, `ipconfig`, `route`; macOS 14+ `<redacted>` + konum izni + imzalı app; düşük `L3/L7` modu. 
@@ -76,7 +76,7 @@
 
 ```bash
 git clone https://github.com/Mefamex/wifisentinel
-cd wifiSentinel
+cd wifisentinel
 make install
 make run
 make verify

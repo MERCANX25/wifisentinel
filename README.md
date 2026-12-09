@@ -9,7 +9,7 @@
 | **License**  | MIT                                                                             |
 | **Created**  | 2026-12-08                                                                      |
 | **Updated**  | 2026-12-09                                                                      |
-| **Stack**    | Go 1.22+; CGO_ENABLED=0 single binary                                           |
+| **Stack**    | Go 1.27+; CGO_ENABLED=0 single binary                                           |
 | **Platform** | Linux (verified); Windows, macOS (experimental); amd64 + arm64                  |
 | **Status**   | Early development — not ready for daily use; see `docs/ASK.md`.                 |
 | **Template** | [mfmx-project-conventions](https://github.com/Mefamex/mfmx-project-conventions) |
@@ -63,7 +63,7 @@
 
 ## 3. Tech Stack and Requirements
 
-- Go 1.22+; CGO disabled.
+- Go 1.27+; CGO disabled.
 - **Linux:** NetworkManager (`nmcli`); `iw`; `rfkill`; `xdg-open`. No root. 
 - **Windows:** `netsh`, `ipconfig`, `route`. Win11 24H2+ may need Location permission; elevated only for adapter/radio actions. 
 - **macOS:** `networksetup`, `ipconfig`, `route`. macOS 14+ `<redacted>` + location + signed app; reduced L3/L7-only. 
@@ -85,7 +85,7 @@
 
 ```bash
 git clone https://github.com/Mefamex/wifisentinel
-cd wifiSentinel
+cd wifisentinel
 make install
 make run
 make verify
