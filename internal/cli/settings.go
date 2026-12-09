@@ -98,34 +98,20 @@ func (a *App) cmdSettingsShow(args []string) int {
 	if warn := config.PermissionWarning(path); warn != "" {
 		a.printf("warning: %s", warn)
 	}
-	printField := func(name, value string) { a.printf("  %-32s %s", name+":", value) }
-	printField("ssid", orDefault(cfg.SSID, "(currently connected network)"))
-	printField("device", orDefault(cfg.Device, "(auto-detect)"))
-	printField("interval_sec", fmt.Sprint(cfg.IntervalSec))
-	printField("connect_timeout_sec", fmt.Sprint(cfg.ConnectTimeoutSec))
-	printField("offline_limit", fmt.Sprint(cfg.OfflineLimit))
-	printField("max_retries", fmt.Sprint(cfg.MaxRetries))
-	printField("radio_after", fmt.Sprint(cfg.RadioAfter))
-	printField("max_backoff_sec", fmt.Sprint(cfg.MaxBackoffSec))
-	printField("slow_retry_sec", fmt.Sprint(cfg.SlowRetrySec))
-	printField("rssi_warn_dbm", fmt.Sprint(cfg.RSSIWarnDBM))
-	printField("keepalive_sec", fmt.Sprint(cfg.KeepAliveSec))
-	printField("probes", strings.Join(cfg.Probes, ", "))
-	printField("portal_grace_sec", fmt.Sprint(cfg.PortalGraceSec))
-	printField("portal_helper_status_cmd", strings.Join(cfg.PortalHelperStatusCmd, " "))
-	printField("portal_ssids", strings.Join(cfg.PortalSSIDs, ", "))
-	printField("failover_enabled", fmt.Sprint(cfg.FailoverEnabled))
-	printField("failback_enabled", fmt.Sprint(cfg.FailbackEnabled))
-	printField("cooldown_sec", fmt.Sprint(cfg.CooldownSec))
-	printField("exclude_ssids", strings.Join(cfg.ExcludeSSIDs, ", "))
-	printField("metered_ssids", strings.Join(cfg.MeteredSSIDs, ", "))
-	printField("priority", strings.Join(cfg.Priority, ", "))
-	printField("max_actions_per_hour", fmt.Sprint(cfg.MaxActionsPerHour))
-	printField("max_radio_cycles_per_hour", fmt.Sprint(cfg.MaxRadioCyclesPerHour))
-	printField("log_level", cfg.LogLevel)
-	printField("log_path", orDefault(cfg.LogPath, "(platform standard)"))
-	printField("log_max_bytes", fmt.Sprint(cfg.LogMaxBytes))
-	printField("log_json", fmt.Sprint(cfg.LogJSON))
+	// Every key from config.Keys(), so the list cannot drift from
+	// `settings keys` / `settings set` (reported in #3).
+	placeholders := map[string]string{
+		"ssid":     "(currently connected network)",
+		"device":   "(auto-detect)",
+		"log_path": "(platform standard)",
+	}
+	for _, key := range config.Keys() {
+		value := currentValue(cfg, key)
+		if value == "" {
+			value = placeholders[key]
+		}
+		a.printf("  %-32s %s", key+":", value)
+	}
 	return ExitOK
 }
 
