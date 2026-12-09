@@ -154,7 +154,7 @@ func (a *App) cmdProbe(ctx context.Context, args []string) int {
 	a.printf("layered checks (nothing was modified):")
 	a.printf("  L2 link : %s", orDefault(result.Layers.L2Link, "unknown"))
 	if result.Link.Connected {
-		a.printf("  network : %s", logx.SafeSSID(result.Link.SSID))
+		a.printf("  network : %s", orDefault(logx.SafeSSID(result.Link.SSID), "(none)"))
 	} else {
 		a.printf("  network : not connected")
 	}
@@ -186,7 +186,7 @@ func (a *App) cmdCurrent(ctx context.Context, args []string) int {
 		a.printf("not connected to any Wi-Fi network")
 		return ExitOK
 	}
-	a.printf("network   : %s", logx.SafeSSID(status.SSID))
+	a.printf("network   : %s", orDefault(logx.SafeSSID(status.SSID), "(none)"))
 	a.printf("device    : %s", status.Device)
 	if status.BSSID != "" {
 		a.printf("bssid     : [mac]")

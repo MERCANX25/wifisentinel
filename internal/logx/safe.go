@@ -22,6 +22,10 @@ func (s SSID) LogValue() slog.Value { return slog.StringValue(SafeSSID(string(s)
 // Bytes that cannot appear in a log line are shown as \xNN. The input is
 // truncated to 32 bytes on a rune boundary.
 func SafeSSID(s string) string {
+	if s == "" {
+		// No network: keep it empty so JSON consumers do not see a literal `""` (#3).
+		return ""
+	}
 	trimmed := truncateRuneSafe(s, SSIDMaxBytes)
 	var b strings.Builder
 	b.WriteByte('"')

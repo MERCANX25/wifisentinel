@@ -82,7 +82,7 @@ func RunDaemon(ctx context.Context, opts Options) error {
 		logger.Warn("disable power save not available; continuing", "err", err)
 	}
 
-	logger.Info("wifisentinel started", "version_state", string(m.State()), "interval_sec", opts.Cfg.IntervalSec)
+	logger.Info("wifisentinel started", "state", string(m.State()), "interval_sec", opts.Cfg.IntervalSec)
 
 	var profiles []wifi.SavedProfile
 	var visible []string
