@@ -40,7 +40,7 @@ Apply order from the review. Each item has verification.
 - [x] **7. Packaging + plugin:** `plugin.yaml`, `.goreleaser.yaml`, `Makefile`, systemd user unit, launchers (Windows `.cmd`, macOS `.command`, Linux `.desktop` + sh). 
 - [x] **8. Documentation:** README rewritten (users + devs, safe + private + metered + randomized MAC + SmartScreen/Gatekeeper + unknown-signed), README.tr.md, CHANGELOG honest, conventions docs, features, standards, NOTES, ASK, STRUCTURE.
 - [x] **9. Release prep (local only):** `make dist` cross artifacts + checksums + launchers. No remote push/tag/release; see `docs/ASK.md` S1. `make verify`.
-- [ ] **10. J1 update check:** CLI part done (`update`, `version --check`, 24h cache, 7 tests). Remaining: daemon-side check (healthy only, once per 24h, `update_check_enabled`, offline silent) wired through `flow.Options.UpdateCheck` + tests.
+- [x] **10. J1 update check:** CLI (`update`, `version --check`, 24h cache) + daemon check via `flow.Options.UpdateCheck` (healthy only, once per 24h, `update_check_enabled`, offline silent). Tests: `internal/update` 7, `internal/flow` 3.
 - [ ] **11. `internal/wifi` parser tests:** `splitTerse`, `parseIWLink`, `parseNetshInterfaces` (EN + TR), `parseDarwinAirport`; fix netsh `"disconnected"` matching `"connected"`.
 
 ---

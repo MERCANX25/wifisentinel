@@ -13,6 +13,7 @@ import (
 	"github.com/Mefamex/wifisentinel/internal/probe"
 	rec "github.com/Mefamex/wifisentinel/internal/recover"
 	"github.com/Mefamex/wifisentinel/internal/state"
+	"github.com/Mefamex/wifisentinel/internal/update"
 	"github.com/Mefamex/wifisentinel/internal/wifi"
 )
 
@@ -33,6 +34,10 @@ type Options struct {
 	Rate     *rec.RateLimiter
 	MaxLoops int // 0 = unlimited; tests set a bound
 	Probe    func(ctx context.Context, adapter wifi.Adapter, device string, cfg config.Config) (probe.Result, error)
+
+	// UpdateCheck, when non-nil, is called at most once per 24h while the
+	// state is Healthy and Cfg.UpdateCheckEnabled is true. nil disables it.
+	UpdateCheck func(ctx context.Context) update.Result
 }
 
 // RunDaemon runs the protection loop. With Once it performs a single cycle.
@@ -98,6 +103,7 @@ func RunDaemon(ctx context.Context, opts Options) error {
 	// Portal reminders + keep-alive scheduling.
 	var lastPortalReminder time.Time
 	var lastKeepalive time.Time
+	var lastUpdateCheck time.Time
 
 	cycles := 0
 	for {
@@ -202,6 +208,19 @@ func RunDaemon(ctx context.Context, opts Options) error {
 				logger.Debug("keepalive failed", "err", err)
 			}
 			lastKeepalive = at
+		}
+
+		// Update check: healthy only, at most once per 24h, never in --once.
+		if opts.UpdateCheck != nil && opts.Cfg.UpdateCheckEnabled && !opts.Once &&
+			m.State() == state.Healthy && (lastUpdateCheck.IsZero() || at.Sub(lastUpdateCheck) >= 24*time.Hour) {
+			lastUpdateCheck = at
+			res := opts.UpdateCheck(ctx)
+			switch {
+			case res.Error != "":
+				logger.Debug("update check failed", "err", res.Error)
+			case res.UpdateAvailable:
+				logger.Info("update available", "current", res.Current, "latest", res.Latest, "url", res.URL)
+			}
 		}
 
 		saveRuntime(opts, m, logger, at, status, obs, decision, probeLayers(pres), probeErr(pres))

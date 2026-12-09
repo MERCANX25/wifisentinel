@@ -10,6 +10,7 @@ import (
 	"github.com/Mefamex/wifisentinel/internal/contract"
 	"github.com/Mefamex/wifisentinel/internal/logx"
 	"github.com/Mefamex/wifisentinel/internal/probe"
+	"github.com/Mefamex/wifisentinel/internal/update"
 	"github.com/Mefamex/wifisentinel/internal/wifi"
 )
 
@@ -103,3 +104,93 @@ func TestDaemonSingleInstance(t *testing.T) {
 }
 
 var _ = probe.KindOK
+
+func TestDaemonUpdateCheckOncePerDayWhenHealthy(t *testing.T) {
+	mock := wifi.NewMockAdapter()
+	mock.SetStatus(wifi.LinkStatus{Connected: true, SSID: "Home", IPv4: "192.168.1.10", InterfaceUp: true, RadioOn: true})
+	cfg := config.Default()
+	cfg.IntervalSec = 1
+	cfg.UpdateCheckEnabled = true
+	paths := testPaths(t)
+	_ = paths.EnsureDirs()
+
+	calls := 0
+	check := func(context.Context) update.Result {
+		calls++
+		return update.Result{Current: "0.1.1", Latest: "9.9.9", UpdateAvailable: true, URL: "https://example.invalid"}
+	}
+
+	err := RunDaemon(context.Background(), Options{
+		Cfg: cfg, Paths: paths, Adapter: mock, Logger: logx.Discard(), Device: "wlan0", MaxLoops: 3,
+		UpdateCheck: check,
+		Probe: func(context.Context, wifi.Adapter, string, config.Config) (probe.Result, error) {
+			return probe.Result{L7: probe.L7Result{Kind: probe.KindOK}}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunDaemon error: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("want update check called exactly once (24h gate), got %d calls", calls)
+	}
+}
+
+func TestDaemonUpdateCheckDisabled(t *testing.T) {
+	mock := wifi.NewMockAdapter()
+	mock.SetStatus(wifi.LinkStatus{Connected: true, SSID: "Home", IPv4: "192.168.1.10", InterfaceUp: true, RadioOn: true})
+	cfg := config.Default()
+	cfg.IntervalSec = 1
+	cfg.UpdateCheckEnabled = false
+	paths := testPaths(t)
+	_ = paths.EnsureDirs()
+
+	calls := 0
+	check := func(context.Context) update.Result {
+		calls++
+		return update.Result{Current: "0.1.1", Latest: "9.9.9", UpdateAvailable: true, URL: "https://example.invalid"}
+	}
+
+	err := RunDaemon(context.Background(), Options{
+		Cfg: cfg, Paths: paths, Adapter: mock, Logger: logx.Discard(), Device: "wlan0", MaxLoops: 3,
+		UpdateCheck: check,
+		Probe: func(context.Context, wifi.Adapter, string, config.Config) (probe.Result, error) {
+			return probe.Result{L7: probe.L7Result{Kind: probe.KindOK}}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunDaemon error: %v", err)
+	}
+	if calls != 0 {
+		t.Fatalf("want update check never called when disabled, got %d calls", calls)
+	}
+}
+
+func TestDaemonUpdateCheckSkippedInOnce(t *testing.T) {
+	mock := wifi.NewMockAdapter()
+	mock.SetStatus(wifi.LinkStatus{Connected: true, SSID: "Home", IPv4: "192.168.1.10", InterfaceUp: true, RadioOn: true})
+	cfg := config.Default()
+	cfg.IntervalSec = 1
+	cfg.UpdateCheckEnabled = true
+	paths := testPaths(t)
+	_ = paths.EnsureDirs()
+
+	calls := 0
+	check := func(context.Context) update.Result {
+		calls++
+		return update.Result{Current: "0.1.1", Latest: "9.9.9", UpdateAvailable: true, URL: "https://example.invalid"}
+	}
+
+	err := RunDaemon(context.Background(), Options{
+		Cfg: cfg, Paths: paths, Adapter: mock, Logger: logx.Discard(), Device: "wlan0", Once: true,
+		UpdateCheck: check,
+		Probe: func(context.Context, wifi.Adapter, string, config.Config) (probe.Result, error) {
+			return probe.Result{L7: probe.L7Result{Kind: probe.KindOK}}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunDaemon error: %v", err)
+	}
+	if calls != 0 {
+		t.Fatalf("want update check skipped in --once, got %d calls", calls)
+	}
+}

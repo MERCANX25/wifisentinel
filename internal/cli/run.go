@@ -16,6 +16,7 @@ import (
 	"github.com/Mefamex/wifisentinel/internal/logx"
 	"github.com/Mefamex/wifisentinel/internal/open"
 	"github.com/Mefamex/wifisentinel/internal/probe"
+	"github.com/Mefamex/wifisentinel/internal/update"
 	"github.com/Mefamex/wifisentinel/internal/wifi"
 )
 
@@ -89,6 +90,9 @@ func (a *App) cmdRun(ctx context.Context, args []string, once bool) int {
 		Logger:  logger,
 		Device:  device,
 		Once:    once,
+		UpdateCheck: func(c context.Context) update.Result {
+			return update.Check(c, version(), paths.StateDir, false, version())
+		},
 	})
 
 	if err == flow.ErrAlreadyRunning {
