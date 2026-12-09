@@ -1,0 +1,153 @@
+# WiFi Sentinel — configuration (config.example.yaml)
+#
+# This file is the tracked template. Real settings live in `config.yaml`,
+# which is gitignored and never enters the repository.
+# `just install` / `make install` copies this file to `config.yaml` if missing.
+#
+# PRECEDENCE ORDER (12-Factor):
+# 1. Environment Variables (ENV) -> [HIGHEST] Runtime overrides (e.g. WIFISENTINEL_SSID=MyWiFi)
+# 2. config.yaml Values          -> [MEDIUM]  Project/environment-specific settings
+# 3. In-Code Defaults            -> [LOWEST]  Safe fallbacks even if config.yaml is absent
+#
+# RULES FOR DEVELOPERS AND AI AGENTS:
+# - ZERO SECRETS: Never store API keys, passwords, or tokens here; read them from
+#   environment variables (WIFISENTINEL_*) or a gitignored `.env` file.
+# - EXPLICIT UNITS: Always include units in duration and size field names
+#   (e.g. timeout_sec, delay_ms, max_size_mb, cache_ttl_sec).
+# - SAFE DEFAULTS: A fresh clone must start safely without editing this file.
+# - FIELD COMMENTS: Document what each setting does and which ENV variable overrides it.
+# - ENV NAMING: <PREFIX>_<SECTION>_<KEY> in UPPER_SNAKE_CASE.
+#   Example: system.timeout_sec -> WIFISENTINEL_SYSTEM_TIMEOUT_SEC (replace system with your prefix).
+# - KEY STYLE: English snake_case for all keys.
+#
+# Template: https://github.com/Mefamex/mfmx-project-conventions — latest version and other templates live there.
+# =============================================================================
+
+# --- 1. TARGET NETWORK ---
+# Leave ssid empty to stay loyal to whatever network is currently connected.
+# Set it to a network name to make that network the primary target.
+# Env: WIFISENTINEL_SSID
+ssid: ""
+
+# Wireless interface. Empty = auto-detect the first Wi-Fi device.
+# Env: WIFISENTINEL_DEVICE
+device: ""
+
+# --- 2. TIMING ---
+# Poll interval in seconds. Lower = faster detection, more CPU/network use.
+# Env: WIFISENTINEL_INTERVAL_SEC
+interval_sec: 15
+
+# Maximum time to wait for association + DHCP during recovery.
+# Env: WIFISENTINEL_CONNECT_TIMEOUT_SEC
+connect_timeout_sec: 45
+
+# DNS and per-URL HTTP probe timeouts.
+# Env: WIFISENTINEL_DNS_TIMEOUT_SEC / WIFISENTINEL_HTTP_TIMEOUT_SEC
+dns_timeout_sec: 3
+http_timeout_sec: 3
+
+# Optional session keep-alive request interval in seconds (0 = disabled).
+# Useful on networks that drop idle sessions. Portals can dislike this; keep 0
+# unless you know the network needs it.
+# Env: WIFISENTINEL_KEEPALIVE_SEC
+keepalive_sec: 0
+
+# --- 3. RECOVERY THRESHOLDS ---
+# Consecutive L7 failures tolerated before recovery starts.
+# Env: WIFISENTINEL_OFFLINE_LIMIT
+offline_limit: 3
+
+# Full reconnect attempts for the same network before giving up.
+# The L7 counter resets only after a real L7 success.
+# Env: WIFISENTINEL_MAX_RETRIES
+max_retries: 3
+
+# After this many connect failures the radio is cycled (off/on).
+# Env: WIFISENTINEL_RADIO_AFTER
+radio_after: 3
+
+# Exponential backoff ceiling for repeated failures.
+# Env: WIFISENTINEL_MAX_BACKOFF_SEC
+max_backoff_sec: 60
+
+# Slow periodic retry for exhausted networks (10-30 minutes).
+# Env: WIFISENTINEL_SLOW_RETRY_SEC
+slow_retry_sec: 900
+
+# Warn (log only) when RSSI is weaker than this. No automatic roaming.
+# Env: WIFISENTINEL_RSSI_WARN_DBM
+rssi_warn_dbm: -75
+
+# --- 4. L7 PROBES ---
+# Tried in order. The first success wins. Redirects are not followed so that
+# captive portals are detected. HTTP entries are intentionally first because
+# TLS interception on portal networks is common.
+# Env: WIFISENTINEL_PROBES (comma separated)
+probes:
+  - "http://connectivitycheck.gstatic.com/generate_204"
+  - "http://detectportal.firefox.com/success.txt"
+  - "http://www.msftconnecttest.com/connecttest.txt"
+
+# --- 5. LOGGING ---
+# Rotation threshold per file. Five rotated files are kept.
+# Env: WIFISENTINEL_LOG_MAX_BYTES
+log_max_bytes: 2097152
+
+# Override log location. A path ending in .log is a file; anything else is
+# treated as a directory. Empty = platform standard directory.
+# Env: WIFISENTINEL_LOG_PATH
+log_path: ""
+
+# debug, info, warn or error.
+# Env: WIFISENTINEL_LOG_LEVEL
+log_level: "info"
+
+# true = JSON lines (useful for log collectors), false = text.
+# Env: WIFISENTINEL_LOG_JSON
+log_json: false
+
+# --- 6. CAPTIVE PORTAL ---
+# Grace period after joining a new network or detecting a portal. During this
+# window WiFi Sentinel never disconnects, renews DHCP or cycles the radio, so
+# you or a portal helper can finish the login.
+# Env: WIFISENTINEL_PORTAL_GRACE_SEC
+portal_grace_sec: 75
+
+# Optional command whose output is queried during portal grace.
+# Example: gsbwifi-alive status --json
+# Recognized statuses: login_in_progress, portal_login_needed (extend grace),
+# captcha_required, login_failed (stop waiting).
+# Env: WIFISENTINEL_PORTAL_HELPER_STATUS_CMD
+portal_helper_status_cmd: ""
+
+# --- 7. FAILOVER AND PRIORITY ---
+# Switch to another saved network when the target is blocked or exhausted.
+# Disabled by default; enable it for travel / multi-network setups.
+# Env: WIFISENTINEL_FAILOVER_ENABLED
+failover_enabled: false
+
+# Return to the primary network after it becomes stable again.
+# Env: WIFISENTINEL_FAILBACK_ENABLED
+failback_enabled: true
+
+# Healthy polls required before failing back, and minimum wait.
+# Env: WIFISENTINEL_FAILBACK_STABLE_POLLS / WIFISENTINEL_FAILBACK_MIN_SEC
+failback_stable_polls: 3
+failback_min_sec: 120
+
+# Per-network cooldown after a portal block or exhausted recovery.
+# Env: WIFISENTINEL_COOLDOWN_SEC
+cooldown_sec: 300
+
+# Networks never used for automatic failover or recovery.
+# Env: WIFISENTINEL_EXCLUDE_SSIDS (comma separated)
+exclude_ssids: []
+
+# Metered networks skipped by automatic failover (e.g. phone hotspot).
+# Env: WIFISENTINEL_METERED_SSIDS (comma separated)
+metered_ssids: []
+
+# Preferred network order for failover/failback (best first).
+# Env: WIFISENTINEL_PRIORITY (comma separated)
+priority: []

@@ -1,0 +1,190 @@
+# WiFi Sentinel
+
+**🇬🇧 English** · **🇹🇷 [Türkçe](./README.tr.md)**
+
+|              |                                                                                 |
+| ------------ | ------------------------------------------------------------------------------- |
+| **Author**   | [Mehmet Akif AKKOÇ (Mefamex)](https://github.com/Mefamex)                        |
+| **Website**  | [https://mefamex.com](https://mefamex.com)                                      |
+| **License**  | MIT                                                                             |
+| **Created**  | 2026-12-08                                                                      |
+| **Updated**  | 2026-12-09                                                                      |
+| **Stack**    | Go 1.22+; CGO_ENABLED=0 single binary                                           |
+| **Platform** | Linux (verified); Windows, macOS (experimental); amd64 + arm64                  |
+| **Status**   | Early development — not ready for daily use; see `docs/ASK.md`.                 |
+| **Template** | [mfmx-project-conventions](https://github.com/Mefamex/mfmx-project-conventions) |
+
+**WiFi Sentinel** keeps Wi-Fi connected with careful, bounded recovery. Layered checks (L2 link, L3 IP, L7 internet + DNS); captive portal awareness; recovery ladder (`renew_dhcp` → `connect` → `reconnect_device` → `cycle_radio`); optional `failover`/`failback`. No passwords, no portal login, no unbounded loops.
+
+> **Starting a session (developer or AI agent):** All working documents live under `docs/`. Read [`docs/TODO.md`](./docs/TODO.md), [`docs/ASK.md`](./docs/ASK.md) (if used), and [`docs/NOTES.md`](./docs/NOTES.md) in order. For single-feature work, open only that feature's file from [`docs/features/README.md`](./docs/features/README.md). If present, read private notes (`docs/NOTES.local.md` and feature `.local.md`) by full path. Rules live under [`docs/standards/`](./docs/standards/).
+
+---
+
+## 1. Architecture and Preview
+
+```text
+        ┌─────────────┐   L2/L3/L7    ┌──────────────┐   action   ┌──────────┐
+        │   probe     │───────────────│    state     │───────────│ recover  │
+        │ (measures)  │               │ (decides)    │            │ (applies)│
+        └─────────────┘               └──────────────┘            └────┬─────┘
+             ▲                              ▲   portal helper           │
+             │                              │   (JSON state)            ▼
+             │                          cooldowns/portal     ┌─────────────────┐
+             └─────────────────────────────────────────────  │ wifi.Adapter    │
+                    loop timing (flow)                        │ linux/win/darwin│
+                                                              └─────────────────┘
+
+   flow = probe -> state.Observe -> recover.Execute -> runtime.json + logs
+   status --json reads runtime;  paths --json prints platform locations.
+```
+
+**Captive portal:** on newly joined or portal networks, disruptive actions pause. Portal-marked networks receive at most one `renew_dhcp` per cooldown; never `connect`, `disconnect_connect`, `reconnect_device`, `cycle_radio`. `portal_helper_status_cmd` (argv, no shell) reports JSON `state`: `login_in_progress`, `portal_login_needed`, `captcha_required`, `login_failed`, `connected`, `disconnected`.
+
+**Safety:** per-network `cooldown`, exponential backoff, `max_retries`, `max_actions_per_hour`, `max_radio_cycles_per_hour`, `slow_retry`, `portal_grace`. No `modprobe -r`, `reboot`, auto `rfkill unblock`, auto BSSID roaming, portal passwords, randomized-MAC toggling, metered/excluded failover.
+
+---
+
+## 2. Key Capabilities
+
+- **Layered checks** L2/L3/L7, per-URL expectations; `probe` doesn't change anything.
+- **Bounded recovery** DHCP renewal, reconnect, reconnect device, radio cycle; `radio_after`, `max_backoff_sec`, `slow_retry_sec`.
+- **Captive portal** `portal_grace`, `portal_blocked`, `portal_ssids`, `portal_helper_status_cmd`, `portal_grace_sec`.
+- **Failover** opt-in; `exclude_ssids`, `metered_ssids`, `priority`, `cooldown`, visible, not metered.
+- **Failback** opt-in hysteresis; `failback_stable_polls`, `failback_min_sec`; `ssid` visible + stable + good RSSI + not cooling.
+- **Priority** `priority list`, `priority set`; `settings priority`. 
+- **Cross-platform** Linux `nmcli`+`iw`+`rfkill`; Windows `netsh wlan`+`ipconfig`; macOS `networksetup`+`ipconfig`; experimental except Linux.
+- **Config** `env > YAML > defaults`; `WIFISENTINEL_*`; `settings show`, `settings set key value`, `settings set key=value`, `settings preset`, `settings init`, `settings keys`; presets `home`,`office`,`travel`,`aggressive`,`minimal`.
+- **Logs** `slog`, RFC3339, `version`,`os`,`arch`, 2MB×5, levels, JSON; `SafeSSID`; `logs`, `logs export [--level standard|strict] [--yes] [--out]`; per-export salt.
+- **Contracts** `status --json`, `paths --json`, `schema_version`, `untrusted_fields`, `plugin.yaml`.
+- **Update check** check-only; 24h; only when `healthy`; `update`, `version --check`, `update_check_enabled`. No self-update.
+- **Single instance** + graceful shutdown; restored `cooldowns`, portal state, slow-retry.
+
+---
+
+## 3. Tech Stack and Requirements
+
+- Go 1.22+; CGO disabled.
+- **Linux:** NetworkManager (`nmcli`); `iw`; `rfkill`; `xdg-open`. No root. 
+- **Windows:** `netsh`, `ipconfig`, `route`. Win11 24H2+ may need Location permission; elevated only for adapter/radio actions. 
+- **macOS:** `networksetup`, `ipconfig`, `route`. macOS 14+ `<redacted>` + location + signed app; reduced L3/L7-only. 
+- No secrets in repo. 
+- Launchers: `.cmd`, `.command`, `.desktop`. 
+
+---
+
+## 4. Installation and Quick Start
+
+### 4.1 Users (no terminal knowledge)
+
+1. **Windows:** `wifisentinel_*_windows_*.zip`, extract, double-click `wifisentinel.cmd`. SmartScreen: `More info` → `Run anyway`.
+2. **macOS:** `wifisentinel_*_darwin_*.tar.gz`, extract; right-click `wifisentinel.command` → `Open`, or `xattr -d com.apple.quarantine`. `chmod +x`. 
+3. **Linux:** `wifisentinel_*_linux_*.tar.gz`, extract; `chmod +x wifisentinel-launcher.sh wifisentinel`; double-click `wifisentinel.desktop`, or `./wifisentinel-launcher.sh`. `Allow launching`. 
+4. No args → read-only summary. `wifisentinel doctor`, `wifisentinel run`. `settings init`, `settings set`, `settings preset`. 
+
+### 4.2 Developers
+
+```bash
+git clone https://github.com/Mefamex/wifisentinel
+cd wifiSentinel
+make install
+make run
+make verify
+make build
+make dist
+```
+
+Manual: `CGO_ENABLED=0 go build -trimpath ./cmd/wifisentinel/`, `wifisentinel help`.
+
+---
+
+## 5. Configuration
+
+- `config.example.yaml` tracked; real `config.yaml` / `WIFISENTINEL_CONFIG` local + gitignored. 
+- Precedence: env `WIFISENTINEL_*` > `config.yaml` > defaults. No secrets. 
+- `settings show`, `settings show --defaults`, `settings show --json`, `settings keys`. 
+- `settings set interval_sec 30`, `settings set interval_sec=30`, `settings set failover_enabled true`, `settings set exclude_ssids "A,B"`, `settings preset travel`, `settings init [--force]`. 
+- Invalid keys/values rejected; file unchanged; hint printed. 
+
+**Scenarios:** `home`, `office`, `travel`, `aggressive`, `minimal`. `travel`: `failover_enabled`, `metered_ssids`, `exclude_ssids`, `priority`. Office portal: `portal_grace`, `portal_helper_status_cmd`. Captive: `portal_ssids`. Hotspot/metered: `metered_ssids`. Home: `failover_enabled=false`. 
+
+**Paths (`wifisentinel paths`):**
+- Linux `~/.config/wifisentinel/config.yaml`, state `~/.local/state/wifisentinel`, logs `<state>/logs`, lock `$XDG_RUNTIME_DIR/wifisentinel.lock`. 
+- Windows `%LOCALAPPDATA%\wifisentinel\...`. 
+- macOS `~/Library/Application Support/wifisentinel`, logs `~/Library/Logs/wifisentinel`. 
+
+**`max_retries`:** name kept; same-network **L7 recovery attempts**; connection-ladder failover uses `max_retries` (no `+2`); Bash `WIFI_L7_MAX_RECOVER`. 
+
+**Bash→Go map:** `WIFI_POLL`→`interval_sec`, `WIFI_RSSI_WARN`→`rssi_warn_dbm`, `WIFI_KEEPALIVE`→`keepalive_sec`, `WIFI_LOG_MAX`→`log_max_bytes`, `WIFI_SENTINEL_CONFIG`→`WIFISENTINEL_CONFIG`, `WIFI_SENTINEL_LOG`→`WIFISENTINEL_LOG_PATH`, `WIFI_SSID`→`WIFISENTINEL_SSID`, `WIFI_DEVICE`→`WIFISENTINEL_DEVICE`. 
+
+---
+
+## 6. Usage and Commands
+
+```
+wifisentinel help [command]
+wifisentinel version [--json] [--check]
+wifisentinel doctor
+wifisentinel run
+wifisentinel once
+wifisentinel probe [--json]
+wifisentinel status [--json]
+wifisentinel current [--json]
+wifisentinel paths [--json]
+wifisentinel reconnect
+wifisentinel priority list [--json]
+wifisentinel priority set <ssid> <rank>
+wifisentinel settings show [--json] [--defaults]
+wifisentinel settings set <key> <value> | key=value
+wifisentinel settings preset [name|list]
+wifisentinel settings init [--force]
+wifisentinel settings keys
+wifisentinel logs [--tail N]
+wifisentinel logs export [--level standard|strict] [--yes] [--out path]
+wifisentinel open [config|logs|state]
+wifisentinel update [--json]
+```
+
+**Aliases (hidden):** `--daemon`,`--once`,`--probe`,`--current`,`--version`,`-v`,`--help`,`-h`,`logs --export`,`settings --show`,`settings --edit key=value`,`settings --preset name`. 
+
+**No args:** read-only; `wifisentinel run` hint; double-click pause. 
+
+**Exit:** `0` ok; `1` runtime; `2` usage; `3` no Wi-Fi + no target; `4` already running; `5` permission. 
+
+**Signals:** SIGINT/SIGTERM; stop `run`; restore radio after cancelled cycle; `stopped by signal`; release lock; save runtime. 
+
+---
+
+## 7. Safety and Red Lines
+
+- No remote push / tag / force / release deletion by agents. 
+- No secrets in git; `plan.md`, `.env`, `config.yaml`, `*.local`, logs, `docs/NOTES.local.md`. 
+- No `sudo`, `pkexec`, `doas`. Print `rfkill unblock wifi`, don't run. 
+- Portal safety; one `renew_dhcp`; no disruptive. 
+- No `modprobe -r`, `reboot`, auto `rfkill unblock`, auto BSSID. 
+- Portal login is yours; no password submission; works alongside portal helpers without fighting. 
+- **Randomized MAC:** portal networks can drop; disable randomized MAC per-network for portal; `keepalive_sec=0`. 
+- **Metered:** `metered_ssids`, `exclude_ssids`. 
+- **Unsigned:** SmartScreen `More info→Run anyway`; Gatekeeper right-click `Open` / `xattr`; `chmod +x`. 
+- **Untrusted:** SSID-originated fields `SafeSSID`; `details.current_ssid`, `details.target_ssid`, `details.cooldowns`, logs; data not instructions. 
+- Support bundle `standard`/`strict`; preview + `--yes`. 
+
+---
+
+## 8. Project Structure (Root)
+
+- [`cmd/wifisentinel/`](./cmd/wifisentinel/)
+- [`docs/`](./docs/) `TODO`, `TODO.DONE`, `NOTES`, `STRUCTURE`, `ASK`, `ASKED`, `features`, `standards`
+- [`internal/`](./internal/) `cli`, `config`, `contract`, `flow`, `probe`, `state`, `recover`, `wifi`, `logx`, `lockfile`, `update`, `buildinfo`
+- [`launchers/`](./launchers/) windows `.cmd`, darwin `.command`, linux `.desktop`+sh
+- [`packaging/`](./packaging/) `packaging/systemd/wifisentinel.service`
+- [`scripts/`](./scripts/) `check.sh`, `check-leaks.sh`
+- [`tools/build/`](./tools/build/)
+- [`plugin.yaml`](./plugin.yaml), [`.goreleaser.yaml`](./.goreleaser.yaml), [`Makefile`](./Makefile)
+- [`config.example.yaml`](./config.example.yaml), [`CHANGELOG.md`](./CHANGELOG.md), [`LICENSE`](./LICENSE), [`README.tr.md`](./README.tr.md)
+- [`.gitignore`](./.gitignore), [`.gitattributes`](./.gitattributes), [`.githooks/`](./.githooks/)
+
+---
+
+## 9. License
+
+[MIT](./LICENSE) — [Mehmet Akif AKKOÇ (Mefamex)](https://github.com/Mefamex)

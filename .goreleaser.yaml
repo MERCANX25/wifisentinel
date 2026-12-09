@@ -1,0 +1,107 @@
+version: 2
+project_name: wifisentinel
+
+before:
+  hooks:
+    - go mod tidy
+
+# Common build settings are repeated per OS so each archive can carry its
+# matching launcher.
+common_env: &common_env
+  CGO_ENABLED: "0"
+
+builds:
+  - id: wifisentinel-linux
+    main: ./cmd/wifisentinel
+    binary: wifisentinel
+    env: [CGO_ENABLED=0]
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w
+      - -X github.com/Mefamex/wifisentinel/internal/buildinfo.Version={{.Version}}
+      - -X github.com/Mefamex/wifisentinel/internal/buildinfo.Commit={{.Commit}}
+      - -X github.com/Mefamex/wifisentinel/internal/buildinfo.Date={{.Date}}
+
+  - id: wifisentinel-windows
+    main: ./cmd/wifisentinel
+    binary: wifisentinel
+    env: [CGO_ENABLED=0]
+    goos: [windows]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w
+      - -X github.com/Mefamex/wifisentinel/internal/buildinfo.Version={{.Version}}
+      - -X github.com/Mefamex/wifisentinel/internal/buildinfo.Commit={{.Commit}}
+      - -X github.com/Mefamex/wifisentinel/internal/buildinfo.Date={{.Date}}
+
+  - id: wifisentinel-darwin
+    main: ./cmd/wifisentinel
+    binary: wifisentinel
+    env: [CGO_ENABLED=0]
+    goos: [darwin]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w
+      - -X github.com/Mefamex/wifisentinel/internal/buildinfo.Version={{.Version}}
+      - -X github.com/Mefamex/wifisentinel/internal/buildinfo.Commit={{.Commit}}
+      - -X github.com/Mefamex/wifisentinel/internal/buildinfo.Date={{.Date}}
+
+archives:
+  - id: wifisentinel-linux
+    ids: [wifisentinel-linux]
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_linux_{{ .Arch }}"
+    files:
+      - README.md
+      - README.tr.md
+      - LICENSE
+      - CHANGELOG.md
+      - plugin.yaml
+      - config.example.yaml
+      - src: launchers/linux/wifisentinel-launcher.sh
+        dst: wifisentinel-launcher.sh
+      - src: launchers/linux/wifisentinel.desktop
+        dst: wifisentinel.desktop
+
+  - id: wifisentinel-windows
+    ids: [wifisentinel-windows]
+    formats: [zip]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_windows_{{ .Arch }}"
+    files:
+      - README.md
+      - README.tr.md
+      - LICENSE
+      - CHANGELOG.md
+      - plugin.yaml
+      - config.example.yaml
+      - src: launchers/windows/wifisentinel.cmd
+        dst: wifisentinel.cmd
+
+  - id: wifisentinel-darwin
+    ids: [wifisentinel-darwin]
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_darwin_{{ .Arch }}"
+    files:
+      - README.md
+      - README.tr.md
+      - LICENSE
+      - CHANGELOG.md
+      - plugin.yaml
+      - config.example.yaml
+      - src: launchers/darwin/wifisentinel.command
+        dst: wifisentinel.command
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude: [docs, test, chore, merge conflict]
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-snapshot"

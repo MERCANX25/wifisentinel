@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# =============================================================================
+# wifiSentinel — Pre-Push Hook (.githooks/pre-push)
+#
+# Activate: git config core.hooksPath .githooks   (automated by `make install`)
+# Pushing to a remote requires explicit user approval; this hook only verifies.
+# =============================================================================
+set -euo pipefail
+
+PROTECTED_BRANCHES="${PROTECTED_BRANCHES:-}"
+
+# 1. Block direct push to protected branches (Git sends one line per target ref on stdin)
+while read -r local_ref local_sha remote_ref remote_sha; do
+    target="${remote_ref#refs/heads/}"
+    for protected in $PROTECTED_BRANCHES; do
+        if [ "$target" = "$protected" ]; then
+            echo "ERROR: Direct push to protected branch '$target' is blocked."
+            echo "Open a feature branch and submit a Pull Request (PR)."
+            exit 1
+        fi
+    done
+done
+
+echo "==> [Pre-Push] Running full verification..."
+
+# 2. No private/local files in outgoing history
+leak="$(git log --all --name-only --format= | grep -E '\.local(\.|$)' | grep -v '\.example\.' || true)"
+if [ -n "$leak" ]; then
+    echo "ERROR: private (*.local) file in git history:"; echo "$leak" | head -10; exit 1
+fi
+
+# 3. Run verify if available
+if [ -f Makefile ] && grep -q "^verify:" Makefile; then
+    make verify
+elif [ -f Makefile ] && grep -q "^test:" Makefile; then
+    make test
+fi
+
+echo "==> [Pre-Push] All checks passed."

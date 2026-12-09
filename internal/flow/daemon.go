@@ -1,0 +1,293 @@
+package flow
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/Mefamex/wifisentinel/internal/config"
+	"github.com/Mefamex/wifisentinel/internal/contract"
+	"github.com/Mefamex/wifisentinel/internal/lockfile"
+	"github.com/Mefamex/wifisentinel/internal/logx"
+	"github.com/Mefamex/wifisentinel/internal/probe"
+	rec "github.com/Mefamex/wifisentinel/internal/recover"
+	"github.com/Mefamex/wifisentinel/internal/state"
+	"github.com/Mefamex/wifisentinel/internal/wifi"
+)
+
+// ErrAlreadyRunning means another instance holds the lock.
+var ErrAlreadyRunning = lockfile.ErrLocked
+
+// ErrNoConnection means no Wi-Fi network and no target SSID (CLI exit 3).
+var ErrNoConnection = fmt.Errorf("no wireless connection and no target SSID configured")
+
+// Options configures a run.
+type Options struct {
+	Cfg      config.Config
+	Paths    contract.Paths
+	Adapter  wifi.Adapter
+	Logger   *slog.Logger
+	Device   string
+	Once     bool
+	Rate     *rec.RateLimiter
+	MaxLoops int // 0 = unlimited; tests set a bound
+	Probe    func(ctx context.Context, adapter wifi.Adapter, device string, cfg config.Config) (probe.Result, error)
+}
+
+// RunDaemon runs the protection loop. With Once it performs a single cycle.
+func RunDaemon(ctx context.Context, opts Options) error {
+	if opts.Adapter == nil {
+		return fmt.Errorf("nil adapter")
+	}
+	if opts.Logger == nil {
+		opts.Logger = logx.Discard()
+	}
+	logger := opts.Logger
+
+	device, err := resolveDevice(ctx, opts.Adapter, opts.Cfg.Device, opts.Device)
+	if err != nil {
+		if opts.Once {
+			return fmt.Errorf("%w: %v", ErrNoConnection, err)
+		}
+		logger.Warn("no wireless device; will retry", "err", err)
+		device = opts.Cfg.Device
+	}
+
+	lock, err := lockfile.Acquire(opts.Paths.LockFile)
+	if err != nil {
+		if err == lockfile.ErrLocked {
+			return ErrAlreadyRunning
+		}
+		return fmt.Errorf("acquire lock %s: %w", opts.Paths.LockFile, err)
+	}
+	defer lock.Close()
+
+	m := state.New(opts.Cfg)
+	if persisted, err := state.LoadPersisted(MachineStateFile(opts.Paths)); err == nil {
+		m.Restore(persisted)
+	} else {
+		logger.Warn("could not restore runtime state; starting fresh", "err", err)
+	}
+
+	executor := rec.New(opts.Adapter, device, opts.Cfg, logger, opts.Rate)
+
+	// Best-effort: keep Wi-Fi power saving off. Never blocks recovery.
+	if err := opts.Adapter.DisablePowerSave(ctx, device, ""); err != nil {
+		logger.Warn("disable power save not available; continuing", "err", err)
+	}
+
+	logger.Info("wifisentinel started", "version_state", string(m.State()), "interval_sec", opts.Cfg.IntervalSec)
+
+	var profiles []wifi.SavedProfile
+	var visible []string
+	refreshProfiles := func(at time.Time) {
+		if p, err := opts.Adapter.ListSavedProfiles(ctx); err == nil {
+			profiles = p
+		} else {
+			logger.Debug("list saved profiles failed", "err", err)
+		}
+		if v, err := opts.Adapter.VisibleSSIDs(ctx, device); err == nil {
+			visible = v
+		} else {
+			visible = nil
+		}
+	}
+	refreshProfiles(time.Now())
+
+	// Portal reminders + keep-alive scheduling.
+	var lastPortalReminder time.Time
+	var lastKeepalive time.Time
+
+	cycles := 0
+	for {
+		cycles++
+		at := time.Now()
+
+		status, err := opts.Adapter.Status(ctx, device)
+		if err != nil {
+			// Status problems are observations, not reasons to stop the
+			// protection loop; permission problems are reported.
+			logger.Warn("status read failed", "err", err)
+		}
+		l2ok := status.Connected
+		// If the adapter cannot read details (e.g. permission denied) we do
+		// not pretend everything is disconnected.
+		if err != nil && status.SSID == "" && !status.PermissionDenied && l2ok {
+			l2ok = true
+		}
+
+		var pres probe.Result
+		if l2ok && status.IPv4 != "" {
+			probeFn := opts.Probe
+			if probeFn == nil {
+				probeFn = probe.Run
+			}
+			pres, _ = probeFn(ctx, opts.Adapter, device, opts.Cfg)
+			// probe.Run re-reads status; prefer its view when complete.
+			if pres.Link.SSID != "" {
+				status = pres.Link
+			}
+		}
+
+		l7kind := probe.KindSkipped
+		l7err := ""
+		if pres.L7.Kind != "" {
+			l7kind = pres.L7.Kind
+			if pres.L7.Err != "" {
+				l7err = pres.L7.Err
+			} else if pres.L7.Detail != "" {
+				l7err = pres.L7.Detail
+			}
+		}
+
+		helper := state.HelperUnknown
+		if !opts.Cfg.PortalHelperStatusCmd.Empty() &&
+			(m.State() == state.PortalGrace || m.State() == state.PortalBlocked) {
+			helper = RunPortalHelper(ctx, opts.Cfg.PortalHelperStatusCmd)
+		}
+
+		// Candidate selection for failover/failback.
+		var candidate *wifi.SavedProfile
+		if cycles%10 == 1 || cycles == 1 {
+			refreshProfiles(at)
+		}
+		candidate = SelectCandidate(profiles, opts.Cfg, m.Cooldowns(at), status.SSID, at, visible)
+
+		obs := state.Observation{
+			At:        at,
+			Link:      status,
+			L2OK:      l2ok,
+			L3OK:      status.IPv4 != "",
+			L7:        l7kind,
+			L7Err:     l7err,
+			Helper:    helper,
+			Candidate: candidate,
+			Visible:   visible,
+			RSSIDBM:   status.RSSIDBM,
+		}
+
+		decision := m.Observe(obs)
+		logDecision(logger, decision)
+
+		// Execute actions in order. Recovery errors are logged; the state
+		// machine retries on later cycles; they are not fatal.
+		for _, action := range decision.Actions {
+			if action.Kind == state.ActionNone || action.Kind == state.ActionWait {
+				continue
+			}
+			if err := executor.Execute(ctx, action); err != nil {
+				logger.Warn("recovery action failed", "kind", action.Kind, "err", err)
+				if action.Kind == state.ActionConnect || action.Kind == state.ActionFailover {
+					target := action.SSID
+					m.NoteRecoverFailure(target, at)
+				}
+				if ctx.Err() != nil {
+					saveRuntime(opts, m, logger, at, status, obs, decision, probeLayers(pres), "cancelled")
+					logger.Info("stopped by signal", "err", ctx.Err())
+					return nil
+				}
+			}
+		}
+
+		// Portal reminder every 10 minutes while blocked.
+		if m.State() == state.PortalBlocked && at.Sub(lastPortalReminder) >= 10*time.Minute {
+			logger.Info("portal login still required", "network", logx.SafeSSID(status.SSID))
+			lastPortalReminder = at
+		}
+
+		// Keep-alive.
+		if opts.Cfg.KeepAliveSec > 0 && m.State() == state.Healthy && at.Sub(lastKeepalive) >= time.Duration(opts.Cfg.KeepAliveSec)*time.Second {
+			if err := probe.KeepAlive(ctx, opts.Cfg); err != nil {
+				logger.Debug("keepalive failed", "err", err)
+			}
+			lastKeepalive = at
+		}
+
+		saveRuntime(opts, m, logger, at, status, obs, decision, probeLayers(pres), probeErr(pres))
+
+		if opts.Once {
+			return nil
+		}
+		if opts.MaxLoops > 0 && cycles >= opts.MaxLoops {
+			return nil
+		}
+
+		wait := decision.Wait
+		if wait <= 0 {
+			wait = opts.Cfg.Interval()
+		}
+		// Never sleep longer than needed; always sleep at least one interval
+		// unless an action asked for a quicker re-check (e.g. portal re-probe).
+		select {
+		case <-ctx.Done():
+			saveRuntime(opts, m, logger, time.Now(), status, obs, decision, probeLayers(pres), "stopped")
+			logger.Info("stopped by signal")
+			return nil
+		case <-time.After(wait):
+		}
+	}
+}
+
+func resolveDevice(ctx context.Context, adapter wifi.Adapter, configured, override string) (string, error) {
+	if override != "" {
+		return override, nil
+	}
+	if configured != "" {
+		return configured, nil
+	}
+	return adapter.DetectDevice(ctx)
+}
+
+func logDecision(logger *slog.Logger, d state.Decision) {
+	level := d.Level
+	if level == "" {
+		level = "info"
+	}
+	msg := "state"
+	if d.Message != "" {
+		msg = d.Message
+	}
+	attrs := []any{"state", string(d.State), "detail", d.Message}
+	if len(d.Actions) > 0 {
+		kinds := make([]string, 0, len(d.Actions))
+		for _, a := range d.Actions {
+			kinds = append(kinds, string(a.Kind))
+		}
+		attrs = append(attrs, "actions", kinds)
+	}
+	switch level {
+	case "debug":
+		logger.Debug(msg, attrs...)
+	case "warn":
+		logger.Warn(msg, attrs...)
+	case "error":
+		logger.Error(msg, attrs...)
+	default:
+		logger.Info(msg, attrs...)
+	}
+}
+
+func saveRuntime(opts Options, m *state.Machine, logger *slog.Logger, at time.Time, status wifi.LinkStatus, obs state.Observation, d state.Decision, layers contract.Layers, lastError string) {
+	// Contract snapshot -> runtime.json (atomic).
+	snapshot := BuildSnapshot(opts.Cfg, m, at, status, obs, d, layers, true, lastError)
+	if err := writeStatusSnapshot(opts.Paths, snapshot); err != nil {
+		logger.Warn("save status snapshot failed", "err", err)
+	}
+	// Internal machine persistence -> machine.json (atomic).
+	if err := state.SavePersisted(MachineStateFile(opts.Paths), m.Snapshot(at)); err != nil {
+		logger.Warn("save machine state failed", "err", err)
+	}
+}
+
+func probeLayers(p probe.Result) contract.Layers { return p.Layers }
+
+func probeErr(p probe.Result) string {
+	if p.Err != "" {
+		return p.Err
+	}
+	if p.L7.Err != "" {
+		return p.L7.Err
+	}
+	return ""
+}

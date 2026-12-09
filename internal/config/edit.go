@@ -1,0 +1,81 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+)
+
+// SetListKey updates a top-level list key while preserving the rest of the
+// file (including comments). It is used by `priority set`.
+func SetListKey(path, key string, values []string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read config %s: %w", path, err)
+	}
+	lines := strings.Split(string(data), "\n")
+	replacement := key + ":" + yamlListInline(values)
+	found := false
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, key+":") {
+			lines[i] = replacement
+			found = true
+			break
+		}
+	}
+	if !found {
+		if len(lines) > 0 && lines[len(lines)-1] != "" {
+			lines = append(lines, "")
+		}
+		lines = append(lines, replacement)
+	}
+	return writeAtomic(path, []byte(strings.Join(lines, "\n")), 0o600)
+}
+
+// MovePriority inserts ssid at the requested 1-based position in the priority
+// list and writes it back to the config file.
+func MovePriority(path, ssid string, position int) error {
+	cfg, _, err := LoadFile(path)
+	if err != nil {
+		return err
+	}
+	if position < 1 {
+		position = 1
+	}
+	list := make([]string, 0, len(cfg.Priority)+1)
+	for _, item := range cfg.Priority {
+		if !strings.EqualFold(item, ssid) {
+			list = append(list, item)
+		}
+	}
+	if position > len(list)+1 {
+		position = len(list) + 1
+	}
+	list = append(list, "")
+	copy(list[position:], list[position-1:])
+	list[position-1] = ssid
+	return SetListKey(path, "priority", list)
+}
+
+// FormatValue renders a scalar for `config show`.
+func FormatValue(v any) string {
+	switch x := v.(type) {
+	case string:
+		return strconv.Quote(x)
+	case bool:
+		return strconv.FormatBool(x)
+	case int:
+		return strconv.Itoa(x)
+	case int64:
+		return strconv.FormatInt(x, 10)
+	case []string:
+		if len(x) == 0 {
+			return "[]"
+		}
+		return "[" + strings.Join(x, ", ") + "]"
+	default:
+		return fmt.Sprint(v)
+	}
+}

@@ -1,0 +1,36 @@
+package wifi
+
+import (
+	"fmt"
+	"net"
+)
+
+// InterfaceIPv4 returns the first non-loopback IPv4 address of iface.
+func InterfaceIPv4(name string) (string, bool, error) {
+	iface, err := net.InterfaceByName(name)
+	if err != nil {
+		return "", false, fmt.Errorf("interface %s: %w", name, err)
+	}
+	up := iface.Flags&net.FlagUp != 0
+	addrs, err := iface.Addrs()
+	if err != nil {
+		return "", up, err
+	}
+	for _, addr := range addrs {
+		ipNet, ok := addr.(*net.IPNet)
+		if !ok {
+			if ip, ok := addr.(*net.IPAddr); ok {
+				if v4 := ip.IP.To4(); v4 != nil && !v4.IsLoopback() {
+					return v4.String(), up, nil
+				}
+			}
+			continue
+		}
+		v4 := ipNet.IP.To4()
+		if v4 == nil || v4.IsLoopback() || v4.IsLinkLocalUnicast() {
+			continue
+		}
+		return v4.String(), up, nil
+	}
+	return "", up, nil
+}

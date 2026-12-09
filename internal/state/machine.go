@@ -1,0 +1,257 @@
+package state
+
+import (
+	"strings"
+	"time"
+
+	"github.com/Mefamex/wifisentinel/internal/config"
+	"github.com/Mefamex/wifisentinel/internal/probe"
+)
+
+// Machine is the pure state machine.
+type Machine struct {
+	cfg config.Config
+
+	state           State
+	portalUntil     time.Time
+	portalExtended  int
+	lastSSID        string
+	connectedAt     time.Time
+	offline         int
+	l3Fails         int
+	l7Recover       int
+	connectFails    int
+	consecutiveOK   int
+	cooldowns       map[string]time.Time
+	portalNetworks  map[string]time.Time // SSID -> last portal seen
+	lastRenewPortal map[string]time.Time
+	slowRetryMul    map[string]int
+	lastRecovery    string
+	lastSlowRetry   time.Time
+	lastFailback    time.Time
+}
+
+// New creates a machine in the INIT state.
+func New(cfg config.Config) *Machine {
+	return &Machine{
+		cfg:             cfg,
+		state:           Init,
+		cooldowns:       map[string]time.Time{},
+		portalNetworks:  map[string]time.Time{},
+		lastRenewPortal: map[string]time.Time{},
+		slowRetryMul:    map[string]int{},
+	}
+}
+
+// State returns the current state.
+func (m *Machine) State() State {
+	if m.state == "" {
+		return Init
+	}
+	return m.state
+}
+
+// SetState forces a state (used by restore and tests).
+func (m *Machine) SetState(s State) {
+	if ValidState(s) {
+		m.state = s
+	}
+}
+
+// PortalRemaining returns the remaining grace seconds.
+func (m *Machine) PortalRemaining(at time.Time) time.Duration {
+	if m.portalUntil.IsZero() || !at.Before(m.portalUntil) {
+		return 0
+	}
+	return m.portalUntil.Sub(at)
+}
+
+// LastRecovery returns the last recovery label.
+func (m *Machine) LastRecovery() string { return m.lastRecovery }
+
+// Counters exposes internal counters for status.
+func (m *Machine) Counters() (offline, l7Recover, connectFails, consecutiveOK int) {
+	return m.offline, m.l7Recover, m.connectFails, m.consecutiveOK
+}
+
+func (m *Machine) decide(state State, level, msg string, wait time.Duration, recovery string, actions ...Action) Decision {
+	if actions == nil {
+		actions = []Action{}
+	}
+	return Decision{State: state, Actions: actions, Message: msg, Level: level, Wait: wait, Recovery: recovery}
+}
+
+// Observe advances the machine by one observation.
+func (m *Machine) Observe(obs Observation) Decision {
+	at := obs.At
+	if at.IsZero() {
+		at = time.Now()
+	}
+	if obs.RSSIDBM == 0 {
+		obs.RSSIDBM = obs.Link.RSSIDBM
+	}
+	m.pruneCooldowns(at)
+
+	current := obs.Link.SSID
+	connected := obs.L2OK && current != ""
+
+	// Permission problems must never trigger destructive recovery.
+	if obs.Link.PermissionDenied {
+		return m.decide(m.State(), "warn", "cannot read Wi-Fi details: grant location permission", 60*time.Second, "")
+	}
+
+	newlyConnected := connected && !strings.EqualFold(current, m.lastSSID)
+	if newlyConnected {
+		m.lastSSID = current
+		m.connectedAt = at
+		m.connectFails = 0
+		m.l3Fails = 0
+		m.offline = 0
+		m.l7Recover = 0
+		if m.cfg.PortalGraceSec > 0 {
+			m.portalUntil = at.Add(m.cfg.PortalGrace())
+			m.portalExtended = 0
+		}
+	}
+
+	if d, ok := m.onHealthy(obs, at, current, connected); ok {
+		return d
+	}
+	if newlyConnected {
+		m.state = PortalGrace
+		return m.decide(PortalGrace, "info", "newly connected; waiting before checking recovery", m.cfg.Interval(), "")
+	}
+	if d, ok := m.onPortal(obs, at, current); ok {
+		return d
+	}
+	if d, ok := m.onGrace(obs, at); ok {
+		return d
+	}
+	if d, ok := m.onLinkLost(obs, at, current, connected); ok {
+		return d
+	}
+	if d, ok := m.onNoIP(obs, at, current); ok {
+		return d
+	}
+	return m.onL7Failure(obs, at, current)
+}
+
+func (m *Machine) onHealthy(obs Observation, at time.Time, current string, connected bool) (Decision, bool) {
+	if !(connected && obs.L3OK && obs.L7 == probe.KindOK) {
+		return Decision{}, false
+	}
+	m.offline = 0
+	m.l7Recover = 0
+	m.l3Fails = 0
+	m.connectFails = 0
+	m.consecutiveOK++
+	m.portalUntil = time.Time{}
+	m.portalExtended = 0
+	if ssid := current; ssid != "" {
+		m.slowRetryMul[ssid] = 0
+		m.lastRenewPortal[ssid] = time.Time{}
+	}
+
+	if d, ok := m.shouldFailback(obs, at, current); ok {
+		return d, true
+	}
+
+	previous := m.state
+	m.state = Healthy
+	msg := "internet reachable"
+	if previous != Healthy && previous != Init {
+		msg = "recovered: internet reachable"
+	}
+	return m.decide(Healthy, "info", msg, m.cfg.Interval(), ""), true
+}
+
+func (m *Machine) onGrace(obs Observation, at time.Time) (Decision, bool) {
+	if !(obs.L2OK && obs.Link.SSID != "") {
+		return Decision{}, false
+	}
+	if m.state == PortalBlocked || m.portalUntil.IsZero() || !at.Before(m.portalUntil) {
+		return Decision{}, false
+	}
+	if obs.Helper == HelperConnected {
+		m.portalUntil = at
+		m.state = PortalGrace
+		return m.decide(PortalGrace, "info", "helper reports login done; re-checking", 0, ""), true
+	}
+	m.applyHelperExtension(at, obs.Helper)
+	if m.portalUntil.IsZero() || !at.Before(m.portalUntil) {
+		return Decision{}, false
+	}
+	m.state = PortalGrace
+	remaining := m.PortalRemaining(at)
+	wait := m.cfg.Interval()
+	if remaining > 0 && remaining < wait {
+		wait = remaining
+	}
+	return m.decide(PortalGrace, "info", "waiting for network/portal login", wait, ""), true
+}
+
+func (m *Machine) onLinkLost(obs Observation, at time.Time, current string, connected bool) (Decision, bool) {
+	target := m.cfg.Target(current)
+	if connected && (target == "" || strings.EqualFold(current, target)) {
+		return Decision{}, false
+	}
+
+	if target == "" {
+		m.state = Disconnected
+		return m.decide(Disconnected, "warn", "no wireless connection", m.cfg.Interval(), ""), true
+	}
+
+	if until, cooling := m.cooldownUntil(target, at); cooling {
+		m.state = Disconnected
+		remaining := until.Sub(at)
+		wait := m.cfg.Interval()
+		if remaining < wait {
+			wait = remaining
+		}
+		if wait < time.Second {
+			wait = time.Second
+		}
+		return m.decide(Disconnected, "info", "target network is cooling down", wait, ""), true
+	}
+
+	// Portal-marked networks are handled conservatively even when link/L7
+	// status cannot confirm a captive portal.
+	if m.isPortalNetwork(target, at) || (current != "" && m.isPortalNetwork(current, at)) {
+		if m.cooldownUntilActive(target, at) {
+			m.state = PortalBlocked
+			return m.decide(PortalBlocked, "warn", "portal-marked network; waiting", m.cooldownWait(), ""), true
+		}
+	}
+
+	m.connectFails++
+	if m.cfg.FailoverEnabled && obs.Candidate != nil && m.connectFails > m.cfg.MaxRetries {
+		m.addCooldown(target, at)
+		m.state = Failover
+		return m.decide(Failover, "warn", "failing over to backup network", m.cfg.Interval(), "failover",
+			Action{Kind: ActionFailover, SSID: obs.Candidate.SSID, Reason: "target network unavailable"}), true
+	}
+
+	m.state = Recovering
+	if m.connectFails == 1 {
+		m.state = Disconnected
+	}
+	return m.decide(m.state, "warn", "connecting to target network", m.backoff(m.connectFails), "connect",
+		m.connectionLadder(target, m.connectFails, at)), true
+}
+
+func (m *Machine) onNoIP(obs Observation, at time.Time, current string) (Decision, bool) {
+	if obs.L3OK {
+		return Decision{}, false
+	}
+	target := m.cfg.Target(current)
+	m.l3Fails++
+	if m.l3Fails <= m.cfg.OfflineLimit {
+		m.state = NoIP
+		return m.decide(NoIP, "warn", "associated but no IPv4 address", m.cfg.Interval(), "renew_dhcp",
+			Action{Kind: ActionRenewDHCP, Reason: "no IPv4 address"}), true
+	}
+	m.connectFails++
+	m.state = Recovering
+	return m.decide(Recovering, "warn", "DHCP renewal did not produce an address; escalating", m.backoff(m.connectFails), "connect",
+		m.connectionLadder(target, m.connectFails, at)), true
+}

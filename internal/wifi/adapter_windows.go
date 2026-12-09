@@ -1,0 +1,314 @@
+//go:build windows
+
+package wifi
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type windowsAdapter struct{}
+
+func newPlatformAdapter() Adapter { return &windowsAdapter{} }
+
+func (a *windowsAdapter) DetectDevice(ctx context.Context) (string, error) {
+	out, err := runCmd(ctx, "netsh", "wlan", "show", "interfaces")
+	if err != nil {
+		return "", fmt.Errorf("netsh wlan show interfaces: %w", err)
+	}
+	blocks := parseNetshInterfaces(out)
+	for _, block := range blocks {
+		if name := block["name"]; name != "" {
+			return name, nil
+		}
+	}
+	return "", ErrNoDevice
+}
+
+func (a *windowsAdapter) Status(ctx context.Context, device string) (LinkStatus, error) {
+	out, err := runCmd(ctx, "netsh", "wlan", "show", "interfaces")
+	if err != nil {
+		return LinkStatus{}, fmt.Errorf("netsh wlan show interfaces: %w", err)
+	}
+	block := firstInterfaceBlock(out)
+	status := LinkStatus{Device: device, RadioOn: true}
+	if status.Device == "" {
+		status.Device = block["name"]
+	}
+	if name := block["name"]; name != "" && device == "" {
+		status.Device = name
+	}
+	status.SSID = block["ssid"]
+	status.BSSID = block["bssid"]
+	status.Connected = strings.Contains(strings.ToLower(block["state"]), "connected") && status.SSID != ""
+	if pct := parsePercent(block["signal"]); pct >= 0 {
+		status.RSSIDBM = ApproxDBMFromPercent(pct)
+	}
+	radio := strings.ToLower(block["radio"])
+	if strings.Contains(radio, "hardware off") || strings.Contains(radio, "software off") {
+		status.RadioOn = false
+	}
+	if strings.Contains(radio, "hardware off") {
+		status.RFKillBlocked = true
+	}
+
+	if ip, up, err := InterfaceIPv4(status.Device); err == nil {
+		status.IPv4 = ip
+		status.InterfaceUp = up
+	}
+	status.Gateway = defaultGateway()
+
+	// Windows 11 24H2+ hides SSID/BSSID when location permission is denied.
+	if status.SSID == "" && windowsBuild() >= 26100 {
+		status.PermissionDenied = true
+	}
+	return status, nil
+}
+
+func firstInterfaceBlock(out string) map[string]string {
+	blocks := parseNetshInterfaces(out)
+	if len(blocks) == 0 {
+		return map[string]string{}
+	}
+	for _, block := range blocks {
+		if block["ssid"] != "" || strings.Contains(strings.ToLower(block["state"]), "connected") {
+			return block
+		}
+	}
+	return blocks[0]
+}
+
+// parseNetshInterfaces parses localized `netsh wlan show interfaces` output.
+// Keys are normalized to English; unknown labels are ignored.
+func parseNetshInterfaces(out string) []map[string]string {
+	var blocks []map[string]string
+	current := map[string]string{}
+	flush := func() {
+		if len(current) > 0 {
+			blocks = append(blocks, current)
+			current = map[string]string{}
+		}
+	}
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if !strings.Contains(line, ":") {
+			continue
+		}
+		parts := strings.SplitN(line, ":", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(parts[0]))
+		value := strings.TrimSpace(parts[1])
+		normalized := normalizeNetshKey(key)
+		if normalized == "" {
+			continue
+		}
+		if normalized == "name" && current["name"] != "" {
+			flush()
+		}
+		current[normalized] = value
+	}
+	flush()
+	return blocks
+}
+
+func normalizeNetshKey(key string) string {
+	switch {
+	case key == "name" || key == "ad":
+		return "name"
+	case key == "state" || key == "durum":
+		return "state"
+	case key == "ssid":
+		return "ssid"
+	case key == "bssid":
+		return "bssid"
+	case key == "signal" || key == "sinyal":
+		return "signal"
+	case key == "radio status" || key == "radyo durumu":
+		return "radio"
+	case key == "profile" || key == "profil":
+		return "profile"
+	default:
+		return ""
+	}
+}
+
+func parsePercent(s string) int {
+	s = strings.TrimSpace(strings.TrimSuffix(s, "%"))
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return -1
+	}
+	return n
+}
+
+func windowsBuild() int {
+	out, err := runCmd(context.Background(), "cmd", "/c", "ver")
+	if err != nil {
+		return 0
+	}
+	// Microsoft Windows [Version 10.0.26100.1742]
+	start := strings.LastIndex(out, ".")
+	end := strings.Index(out[start+1:], "]")
+	if start < 0 || end < 0 {
+		return 0
+	}
+	n, _ := strconv.Atoi(out[start+1 : start+1+end])
+	return n
+}
+
+func (a *windowsAdapter) VisibleSSIDs(ctx context.Context, device string) ([]string, error) {
+	out, err := runCmd(ctx, "netsh", "wlan", "show", "networks")
+	if err != nil {
+		return nil, err
+	}
+	var ssids []string
+	seen := map[string]bool{}
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(strings.ToLower(line), "ssid") {
+			continue
+		}
+		parts := strings.SplitN(line, ":", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		name := strings.TrimSpace(parts[1])
+		if name == "" || seen[strings.ToLower(name)] {
+			continue
+		}
+		seen[strings.ToLower(name)] = true
+		ssids = append(ssids, name)
+	}
+	return ssids, nil
+}
+
+func (a *windowsAdapter) ListSavedProfiles(ctx context.Context) ([]SavedProfile, error) {
+	out, err := runCmd(ctx, "netsh", "wlan", "show", "profiles")
+	if err != nil {
+		return nil, fmt.Errorf("netsh wlan show profiles: %w", err)
+	}
+	current := ""
+	if status, err := a.Status(ctx, ""); err == nil {
+		current = status.SSID
+	}
+	seen := map[string]bool{}
+	var profiles []SavedProfile
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.Contains(line, ":") {
+			continue
+		}
+		parts := strings.SplitN(line, ":", 2)
+		name := strings.TrimSpace(parts[1])
+		if name == "" || name == "<None>" || strings.EqualFold(name, "none") {
+			continue
+		}
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		profiles = append(profiles, SavedProfile{
+			Name:        name,
+			SSID:        name,
+			Active:      strings.EqualFold(name, current),
+			Autoconnect: true,
+		})
+	}
+	return profiles, nil
+}
+
+func (a *windowsAdapter) SetProfilePriority(ctx context.Context, ssid string, priority int) error {
+	return fmt.Errorf("%w: profile priority is not exposed by netsh", ErrNotSupported)
+}
+
+func (a *windowsAdapter) Connect(ctx context.Context, device, ssid string, timeout time.Duration) error {
+	iface := device
+	if iface == "" {
+		if detected, err := a.DetectDevice(ctx); err == nil {
+			iface = detected
+		}
+	}
+	args := []string{"wlan", "connect", "name=" + ssid, "ssid=" + ssid}
+	if iface != "" {
+		args = append(args, "interface="+iface)
+	}
+	if out, err := runCmd(ctx, "netsh", args...); err != nil {
+		return fmt.Errorf("connect to %q: %w: %s", ssid, err, tailLine(out))
+	}
+	// netsh returns before association completes; poll the link.
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if status, err := a.Status(ctx, iface); err == nil && strings.EqualFold(status.SSID, ssid) {
+			return nil
+		}
+		if err := sleepCtx(ctx, time.Second); err != nil {
+			return err
+		}
+	}
+	return fmt.Errorf("connect to %q: timed out after %s", ssid, timeout)
+}
+
+func (a *windowsAdapter) Disconnect(ctx context.Context, device string) error {
+	if _, err := runCmd(ctx, "netsh", "wlan", "disconnect", "interface="+device); err != nil {
+		return fmt.Errorf("disconnect %s: %w", device, err)
+	}
+	return nil
+}
+
+func (a *windowsAdapter) ReconnectDevice(ctx context.Context, device string) error {
+	if _, err := runCmd(ctx, "netsh", "interface", "set", "interface", "name="+device, "admin=enable"); err == nil {
+		return nil
+	}
+	script := fmt.Sprintf("Enable-NetAdapter -Name %s -Confirm:$false", psQuote(device))
+	if _, err := runCmdTimeout(ctx, 30*time.Second, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script); err != nil {
+		return fmt.Errorf("enable adapter %s: %w", device, err)
+	}
+	return nil
+}
+
+func (a *windowsAdapter) RenewDHCP(ctx context.Context, device string) error {
+	if out, err := runCmdTimeout(ctx, 60*time.Second, "ipconfig", "/renew", device); err != nil {
+		return fmt.Errorf("renew DHCP on %s: %w: %s", device, err, tailLine(out))
+	}
+	return nil
+}
+
+func (a *windowsAdapter) EnsureRadioOn(ctx context.Context) error {
+	_, _ = runCmd(ctx, "netsh", "wlan", "set", "autoconfig", "enabled=yes")
+	if _, err := runCmd(ctx, "netsh", "interface", "set", "interface", "name=Wi-Fi", "admin=enable"); err != nil {
+		// The friendly name may differ; a failure here is non-fatal.
+		return nil
+	}
+	return nil
+}
+
+func (a *windowsAdapter) CycleRadio(ctx context.Context, device string) error {
+	_, _ = runCmd(ctx, "netsh", "interface", "set", "interface", "name="+device, "admin=disable")
+	if err := sleepCtx(ctx, 2*time.Second); err != nil {
+		return err
+	}
+	if _, err := runCmd(ctx, "netsh", "interface", "set", "interface", "name="+device, "admin=enable"); err != nil {
+		return fmt.Errorf("enable adapter %s: %w", device, err)
+	}
+	return sleepCtx(ctx, 2*time.Second)
+}
+
+func (a *windowsAdapter) DisablePowerSave(ctx context.Context, device, ssid string) error {
+	script := fmt.Sprintf("Set-NetAdapterAdvancedProperty -Name %s -DisplayName 'Power Saving Mode' -DisplayValue 'Disabled' -NoRestart -ErrorAction Stop", psQuote(device))
+	if _, err := runCmdTimeout(ctx, 30*time.Second, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script); err != nil {
+		return fmt.Errorf("disable power save on %s: %w", device, err)
+	}
+	return nil
+}
+
+func psQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}

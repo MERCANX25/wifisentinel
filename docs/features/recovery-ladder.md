@@ -1,0 +1,28 @@
+# recovery-ladder
+
+> **What It Does:** Runs bounded, escalating recovery for disconnected or L7-dead networks, protecting portal networks + rate limits.  
+> **Status:** Active  
+> **Verification command:** `go test ./internal/state/ -run 'Ladder|Recovery' -count=1`
+
+## Invariants (DO NOT)
+- Never exceed `max_retries`, `max_actions_per_hour`, `max_radio_cycles_per_hour`.
+- Never run disruptive recovery on portal-marked networks.
+- `l7_recover` resets only after L7 OK, not on DHCP/IP alone.
+- Cooldown checked in all action-producing branches.
+
+## Connection ladder
+1. `connect`
+2. `disconnect_connect`
+3. `reconnect_device`
+4. `cycle_radio` when `fails >= radio_after`
+
+## L7 ladder
+1. `renew_dhcp`
+2. `connect`
+3. `disconnect_connect` (or `cycle_radio` when `attempt >= radio_after`)
+
+## Backoff
+`2s → 4s → 8s → ... → max_backoff_sec`. `l7_exhausted` slow retry doubling per network `slow_retry_sec → 2x → 4x → 8x`, cap 4h.
+
+## Settings
+`offline_limit`, `max_retries`, `radio_after`, `max_backoff_sec`, `slow_retry_sec`, `cooldown_sec`, `max_actions_per_hour`, `max_radio_cycles_per_hour`.

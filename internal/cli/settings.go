@@ -1,0 +1,359 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"sort"
+	"strings"
+
+	"github.com/Mefamex/wifisentinel/internal/config"
+	"github.com/Mefamex/wifisentinel/internal/contract"
+)
+
+func (a *App) cmdSettings(ctx context.Context, args []string) int {
+	sub := "show"
+	if len(args) > 0 {
+		sub = args[0]
+	}
+	rest := args[1:]
+	if len(args) > 0 && strings.HasPrefix(args[0], "--") {
+		// hidden back-compat aliases
+		switch args[0] {
+		case "--show":
+			sub = "show"
+			rest = args[1:]
+		case "--edit":
+			if len(args) < 2 {
+				return a.usageError("settings --edit requires key=value")
+			}
+			sub = "set"
+			if k, v, ok := strings.Cut(args[1], "="); ok {
+				rest = []string{k, v}
+			} else {
+				rest = []string{args[1]}
+			}
+		case "--preset":
+			sub = "preset"
+			rest = args[1:]
+		case "--reset":
+			sub = "init"
+			rest = []string{"--force"}
+		}
+	}
+
+	switch sub {
+	case "show", "list", "view":
+		return a.cmdSettingsShow(rest)
+	case "set", "edit":
+		return a.cmdSettingsSet(rest)
+	case "preset":
+		return a.cmdSettingsPreset(rest)
+	case "init":
+		return a.cmdSettingsInit(rest)
+	case "keys":
+		return a.cmdSettingsKeys()
+	default:
+		return a.usageError("unknown settings subcommand %q. Try: show, set, preset, init, keys", sub)
+	}
+}
+
+func (a *App) cmdSettingsShow(args []string) int {
+	jsonOut := hasFlag(args, "--json")
+	defaults := hasFlag(args, "--defaults")
+	keysOnly := hasFlag(args, "keys")
+
+	if keysOnly {
+		return a.cmdSettingsKeys()
+	}
+
+	var cfg config.Config
+	var path string
+	if defaults {
+		cfg = config.Default()
+	} else {
+		var err error
+		cfg, path, err = config.Load()
+		if err != nil {
+			printConfigError(a, path, err)
+			return ExitUsage
+		}
+	}
+	if path == "" {
+		if p, err := config.DefaultPath(); err == nil {
+			path = p
+		}
+	}
+
+	if jsonOut {
+		return a.emitJSON(cfg)
+	}
+	if defaults {
+		fmt.Fprint(a.Out, config.Render(cfg))
+		return ExitOK
+	}
+
+	// Human-readable summary.
+	a.printf("config file: %s", path)
+	if warn := config.PermissionWarning(path); warn != "" {
+		a.printf("warning: %s", warn)
+	}
+	printField := func(name, value string) { a.printf("  %-32s %s", name+":", value) }
+	printField("ssid", orDefault(cfg.SSID, "(currently connected network)"))
+	printField("device", orDefault(cfg.Device, "(auto-detect)"))
+	printField("interval_sec", fmt.Sprint(cfg.IntervalSec))
+	printField("connect_timeout_sec", fmt.Sprint(cfg.ConnectTimeoutSec))
+	printField("offline_limit", fmt.Sprint(cfg.OfflineLimit))
+	printField("max_retries", fmt.Sprint(cfg.MaxRetries))
+	printField("radio_after", fmt.Sprint(cfg.RadioAfter))
+	printField("max_backoff_sec", fmt.Sprint(cfg.MaxBackoffSec))
+	printField("slow_retry_sec", fmt.Sprint(cfg.SlowRetrySec))
+	printField("rssi_warn_dbm", fmt.Sprint(cfg.RSSIWarnDBM))
+	printField("keepalive_sec", fmt.Sprint(cfg.KeepAliveSec))
+	printField("probes", strings.Join(cfg.Probes, ", "))
+	printField("portal_grace_sec", fmt.Sprint(cfg.PortalGraceSec))
+	printField("portal_helper_status_cmd", strings.Join(cfg.PortalHelperStatusCmd, " "))
+	printField("portal_ssids", strings.Join(cfg.PortalSSIDs, ", "))
+	printField("failover_enabled", fmt.Sprint(cfg.FailoverEnabled))
+	printField("failback_enabled", fmt.Sprint(cfg.FailbackEnabled))
+	printField("cooldown_sec", fmt.Sprint(cfg.CooldownSec))
+	printField("exclude_ssids", strings.Join(cfg.ExcludeSSIDs, ", "))
+	printField("metered_ssids", strings.Join(cfg.MeteredSSIDs, ", "))
+	printField("priority", strings.Join(cfg.Priority, ", "))
+	printField("max_actions_per_hour", fmt.Sprint(cfg.MaxActionsPerHour))
+	printField("max_radio_cycles_per_hour", fmt.Sprint(cfg.MaxRadioCyclesPerHour))
+	printField("log_level", cfg.LogLevel)
+	printField("log_path", orDefault(cfg.LogPath, "(platform standard)"))
+	printField("log_max_bytes", fmt.Sprint(cfg.LogMaxBytes))
+	printField("log_json", fmt.Sprint(cfg.LogJSON))
+	return ExitOK
+}
+
+func orDefault(s, def string) string {
+	if strings.TrimSpace(s) == "" {
+		return def
+	}
+	return s
+}
+
+func (a *App) cmdSettingsKeys() int {
+	keys := config.Keys()
+	sort.Strings(keys)
+	for _, k := range keys {
+		a.emitf("%s", k)
+	}
+	return ExitOK
+}
+
+func (a *App) cmdSettingsSet(args []string) int {
+	var key, value string
+	switch len(args) {
+	case 1:
+		k, v, ok := strings.Cut(args[0], "=")
+		if !ok {
+			return a.usageError("settings set requires `key value`, `key=value`. Got %q", args[0])
+		}
+		key, value = k, v
+	case 2:
+		key, value = args[0], args[1]
+	default:
+		return a.usageError("settings set requires `key value`, `key=value`. See `wifisentinel settings keys`.")
+	}
+	key = strings.TrimSpace(key)
+	key = strings.TrimPrefix(key, "WIFISENTINEL_")
+	key = strings.ToLower(key)
+
+	var cfg config.Config
+	var path string
+	var err error
+
+	cfg, path, err = config.Load()
+	if err != nil {
+		printConfigError(a, path, err)
+		return ExitUsage
+	}
+	if path == "" {
+		if p, pErr := config.DefaultPath(); pErr == nil {
+			path = p
+		}
+	}
+
+	prev := currentValue(cfg, key)
+	if prev == "" {
+		prev = "(unset)"
+	}
+
+	if err := config.Set(&cfg, key, value); err != nil {
+		return a.usageError("%v", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		return a.usageError("%v", err)
+	}
+
+	if err := config.Save(path, cfg); err != nil {
+		return a.failf(ExitError, "save config %s: %v", path, err)
+	}
+
+	after := currentValue(cfg, key)
+	if after == "" {
+		after = value
+	}
+	a.printf("%s: %s -> %s (saved to %s)", key, prev, after, path)
+	return ExitOK
+}
+
+func currentValue(cfg config.Config, key string) string {
+	switch key {
+	case "ssid":
+		return cfg.SSID
+	case "device":
+		return cfg.Device
+	case "interval_sec":
+		return fmt.Sprint(cfg.IntervalSec)
+	case "connect_timeout_sec":
+		return fmt.Sprint(cfg.ConnectTimeoutSec)
+	case "dns_timeout_sec":
+		return fmt.Sprint(cfg.DNSTimeoutSec)
+	case "http_timeout_sec":
+		return fmt.Sprint(cfg.HTTPTimeoutSec)
+	case "keepalive_sec":
+		return fmt.Sprint(cfg.KeepAliveSec)
+	case "offline_limit":
+		return fmt.Sprint(cfg.OfflineLimit)
+	case "max_retries":
+		return fmt.Sprint(cfg.MaxRetries)
+	case "radio_after":
+		return fmt.Sprint(cfg.RadioAfter)
+	case "max_backoff_sec":
+		return fmt.Sprint(cfg.MaxBackoffSec)
+	case "slow_retry_sec":
+		return fmt.Sprint(cfg.SlowRetrySec)
+	case "rssi_warn_dbm":
+		return fmt.Sprint(cfg.RSSIWarnDBM)
+	case "log_max_bytes":
+		return fmt.Sprint(cfg.LogMaxBytes)
+	case "log_path":
+		return cfg.LogPath
+	case "log_level":
+		return cfg.LogLevel
+	case "log_json":
+		return fmt.Sprint(cfg.LogJSON)
+	case "portal_grace_sec":
+		return fmt.Sprint(cfg.PortalGraceSec)
+	case "portal_helper_status_cmd":
+		return strings.Join(cfg.PortalHelperStatusCmd, " ")
+	case "portal_ssids":
+		return strings.Join(cfg.PortalSSIDs, ", ")
+	case "failover_enabled":
+		return fmt.Sprint(cfg.FailoverEnabled)
+	case "failback_enabled":
+		return fmt.Sprint(cfg.FailbackEnabled)
+	case "failback_stable_polls":
+		return fmt.Sprint(cfg.FailbackStablePolls)
+	case "failback_min_sec":
+		return fmt.Sprint(cfg.FailbackMinSec)
+	case "cooldown_sec":
+		return fmt.Sprint(cfg.CooldownSec)
+	case "exclude_ssids":
+		return strings.Join(cfg.ExcludeSSIDs, ", ")
+	case "metered_ssids":
+		return strings.Join(cfg.MeteredSSIDs, ", ")
+	case "priority":
+		return strings.Join(cfg.Priority, ", ")
+	case "probes":
+		return strings.Join(cfg.Probes, ", ")
+	case "max_actions_per_hour":
+		return fmt.Sprint(cfg.MaxActionsPerHour)
+	case "max_radio_cycles_per_hour":
+		return fmt.Sprint(cfg.MaxRadioCyclesPerHour)
+	case "update_check_enabled":
+		return fmt.Sprint(cfg.UpdateCheckEnabled)
+	}
+	return ""
+}
+
+func (a *App) cmdSettingsPreset(args []string) int {
+	if len(args) == 0 {
+		for _, name := range config.PresetNames() {
+			a.printf("%-12s %s", name, config.PresetDescription(name))
+		}
+		return ExitOK
+	}
+	if args[0] == "list" {
+		return a.cmdSettingsPreset(nil)
+	}
+	name := args[0]
+
+	var cfg config.Config
+	var path string
+	var err error
+
+	cfg, path, err = config.Load()
+	if err != nil {
+		cfg = config.Default()
+	}
+	if path == "" {
+		if p, pErr := config.DefaultPath(); pErr == nil {
+			path = p
+		}
+	}
+
+	before := cfg
+	if err := config.ApplyPreset(&cfg, name); err != nil {
+		return a.usageError("%v", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		return a.usageError("%v", err)
+	}
+	if err := config.Save(path, cfg); err != nil {
+		return a.failf(ExitError, "save config %s: %v", path, err)
+	}
+
+	a.printf("applied preset %q; changed:", name)
+	changed := changedFields(before, cfg)
+	if len(changed) == 0 {
+		a.printf("  (no changes)")
+	}
+	for _, k := range changed {
+		a.printf("  %s: %s -> %s", k, currentValue(before, k), currentValue(cfg, k))
+	}
+	a.printf("saved to %s", path)
+	return ExitOK
+}
+
+func changedFields(before, after config.Config) []string {
+	var changed []string
+	for _, k := range config.Keys() {
+		if currentValue(before, k) != currentValue(after, k) {
+			changed = append(changed, k)
+		}
+	}
+	sort.Strings(changed)
+	return changed
+}
+
+func (a *App) cmdSettingsInit(args []string) int {
+	force := hasFlag(args, "--force") || hasFlag(args, "-f")
+
+	var path string
+	if p, err := config.DefaultPath(); err == nil {
+		path = p
+	}
+	if v := os.Getenv("WIFISENTINEL_CONFIG"); v != "" {
+		path = v
+	}
+
+	cfg := config.Default()
+	if err := config.WriteTemplate(path, cfg, force); err != nil {
+		return a.failf(ExitError, "%v", err)
+	}
+	a.printf("created config template at %s", path)
+	a.printf("next steps:")
+	a.printf("  wifisentinel settings show      view current values")
+	a.printf("  wifisentinel settings set key value   change one setting")
+	a.printf("  wifisentinel settings preset travel   apply a scenario")
+	a.printf("  wifisentinel run                start protection")
+	return ExitOK
+}
+
+var _ = contract.App

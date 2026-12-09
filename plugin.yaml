@@ -1,0 +1,76 @@
+# Bu eklenti tek başına çalışabildiği gibi NerveDispatch eklenti sistemiyle de uyumludur.
+# WiFi Sentinel is a universal Wi-Fi connection guard, smart recovery, captive
+# portal aware recovery, failover and priority manager. It only manages the
+# Wi-Fi layer; it does not log into captive portals.
+schema_version: 1
+id: wifisentinel
+name: WiFi Sentinel
+version: 0.1.1
+description: "Evrensel Wi-Fi bağlantı koruyucu, captive portal uyumlu kurtarma, failover ve öncelik yöneticisi."
+platforms: [linux] # windows ve darwin deneysel; yalnız test edilen GOOS eklenir
+
+run:
+  linux: ["./wifisentinel", "run"]
+  windows: [".\\wifisentinel.exe", "run"]
+  darwin: ["./wifisentinel", "run"]
+
+status_cmd: ["./wifisentinel", "status", "--json"]
+paths_cmd: ["./wifisentinel", "paths", "--json"]
+
+config_schema:
+  ssid:
+    type: string
+    default: ""
+    label: "Hedef SSID (boş = aktif ağ)"
+  interval_sec:
+    type: integer
+    default: 15
+    label: "Yoklama aralığı (sn)"
+  portal_grace_sec:
+    type: integer
+    default: 75
+    label: "Captive portal lütuf süresi (sn)"
+  portal_helper_status_cmd:
+    type: string
+    default: ""
+    label: "Opsiyonel portal yardımcı durum komutu (argv)"
+  cooldown_sec:
+    type: integer
+    default: 300
+    label: "Hatalı ağ soğuma süresi (sn)"
+  max_retries:
+    type: integer
+    default: 3
+    label: "Aynı ağda en fazla L7 kurtarma denemesi"
+  failover_enabled:
+    type: boolean
+    default: false
+    label: "Otomatik yedek ağa geçiş"
+  offline_limit:
+    type: integer
+    default: 3
+    label: "Kurtarma öncesi ardışık L7 hatası eşiği"
+  max_actions_per_hour:
+    type: integer
+    default: 6
+    label: "Saatte en fazla yıkıcı eylem"
+  max_radio_cycles_per_hour:
+    type: integer
+    default: 2
+    label: "Saatte en fazla radyo kapat-aç"
+
+actions:
+  - id: reconnect
+    label: "Bağlantıyı Yenile"
+    cmd: ["./wifisentinel", "reconnect"]
+  - id: probe
+    label: "Durumu Ölç"
+    cmd: ["./wifisentinel", "probe", "--json"]
+  - id: priority-list
+    label: "Ağ Önceliklerini Listele"
+    cmd: ["./wifisentinel", "priority", "list", "--json"]
+
+integrations:
+  nervedispatch:
+    compatible: true
+    min_version: "0.1.0"

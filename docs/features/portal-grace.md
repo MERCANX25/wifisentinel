@@ -1,0 +1,36 @@
+# portal-grace
+
+> **What It Does:** Waits a bounded grace period on newly connected or captive-portal networks before any recovery; never disconnects/radio-cycles a portal network.  
+> **Status:** Active  
+> **Private notes:** No  
+> **Last verified:** 2026-12-09  
+> **Verification command:** `go test ./internal/state/ -run Portal -count=1`
+
+## 1. Invariants (DO NOT)
+- Never `disconnect`, `connect`, `reconnect_device`, `cycle_radio` on a portal-marked network.
+- At most one `renew_dhcp` per cooldown period on a portal-marked network.
+- Never run recovery during `portal_grace`.
+- Portal-marked = observed `portal`, helper `login_in_progress`, `portal_login_needed`, `captcha_required`, `login_failed`, `locked`, `portal_rejected_credentials`, or `portal_ssids` listing.
+
+## 2. How It Works
+1. Newly associated network or L7 `portal` → `portal_grace` + `portalUntil`.
+2. During grace, no recovery; helper status can extend / accelerate / stop.
+3. On expiry: per-SSID cooldown + `portal_blocked`, or `failover` if `failover_enabled` + candidate.
+4. `portal_blocked` periodic reminders; L7 `ok` returns `healthy`.
+5. Portal networks remembered (`portalNetworks`, 24h) + `portal_ssids`; dead L7 on portal-marked never escalates disruptively.
+
+## 3. Settings
+- `portal_grace_sec`, `portal_helper_status_cmd`, `portal_ssids`, `cooldown_sec`
+
+## 4. Limits and Gotchas
+- Portal pages returning `dead` are safe: portal-marked can't escalate.
+- Helper output must be JSON `{"state":...}`; other fields ignored.
+- Randomized MAC on portal networks can drop session; disable it (see README).
+
+## 5. How to Test
+```bash
+go test ./internal/state/ -run Portal -count=1 -v
+```
+
+## 6. Related Files
+- `internal/state/portal.go`, `internal/flow/portal.go`, `internal/state/ladder.go`

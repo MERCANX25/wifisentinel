@@ -1,0 +1,237 @@
+package probe
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/Mefamex/wifisentinel/internal/buildinfo"
+)
+
+var portalMarkers = []string{
+	"captive",
+	"login",
+	"log in",
+	"sign in",
+	"signin",
+	"portal",
+	"authentication",
+	"hotspot",
+	"access denied",
+	"terms of service",
+	"wifi login",
+	"network login",
+	"internet erişimi",
+	"giriş yap",
+}
+
+// ProbeURLs tries each URL in order and returns the first decisive result.
+// Redirects are not followed: a 30x response is the captive portal signal.
+func ProbeURLs(ctx context.Context, urls []string, timeout time.Duration) L7Result {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DisableKeepAlives = true
+	transport.TLSHandshakeTimeout = timeout
+	transport.ResponseHeaderTimeout = timeout
+	client := &http.Client{
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	defer transport.CloseIdleConnections()
+
+	last := L7Result{Kind: KindDead, Detail: "no probe URL configured"}
+	for _, raw := range urls {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		result := probeOne(ctx, client, raw, timeout)
+		switch result.Kind {
+		case KindOK, KindPortal:
+			return result
+		default:
+			last = result
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	if last.Err == "" && last.Detail == "" {
+		last.Detail = "all probes failed"
+	}
+	if last.Kind == "" {
+		last.Kind = KindDead
+	}
+	return last
+}
+
+func probeOne(ctx context.Context, client *http.Client, raw string, timeout time.Duration) L7Result {
+	result := L7Result{URL: raw, Kind: KindDead}
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, raw, nil)
+	if err != nil {
+		result.Err = err.Error()
+		return result
+	}
+	req.Header.Set("User-Agent", "wifisentinel/"+buildinfo.Version+" (+connectivity-check)")
+	req.Header.Set("Cache-Control", "no-cache, no-store")
+	req.Header.Set("Pragma", "no-cache")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		result.Err = err.Error()
+		return result
+	}
+	defer resp.Body.Close()
+	result.Status = resp.StatusCode
+
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 128*1024))
+	lowerBody := strings.ToLower(string(body))
+	expect := expectationFor(raw)
+
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		result.Kind = KindPortal
+		result.Detail = "redirect to host " + sanitizeLocation(resp.Header.Get("Location"))
+		return result
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusProxyAuthRequired || resp.StatusCode == 511 {
+		result.Kind = KindPortal
+		result.Detail = "authentication required"
+		return result
+	}
+
+	switch resp.StatusCode {
+	case http.StatusNoContent:
+		if expect == expect204 || expect == expectGeneric {
+			result.Kind = KindOK
+			result.Detail = "204 no content"
+			return result
+		}
+		// 204 on an endpoint that requires a body is suspicious.
+		result.Kind = KindPortal
+		result.Detail = "unexpected 204 on content endpoint"
+		return result
+
+	case http.StatusOK:
+		switch expect {
+		case expect204:
+			// generate_204 must return 204; any other 200 is a portal.
+			result.Kind = KindPortal
+			result.Detail = "unexpected 200 instead of 204"
+			return result
+		case expectSuccessTxt:
+			if strings.TrimSpace(lowerBody) == "success" {
+				result.Kind = KindOK
+				result.Detail = "200 success"
+				return result
+			}
+			result.Kind = KindPortal
+			result.Detail = "unexpected success.txt body"
+			return result
+		case expectConnectTest:
+			if strings.Contains(lowerBody, "microsoft connect test") {
+				result.Kind = KindOK
+				result.Detail = "200 microsoft connect test"
+				return result
+			}
+			result.Kind = KindPortal
+			result.Detail = "unexpected connecttest.txt body"
+			return result
+		default:
+			if marker := findPortalMarker(lowerBody); marker != "" {
+				result.Kind = KindPortal
+				result.Detail = "portal marker: " + marker
+				return result
+			}
+			result.Kind = KindOK
+			result.Detail = "200 ok"
+			return result
+		}
+	}
+
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		result.Kind = KindOK
+		result.Detail = fmt.Sprintf("%d ok", resp.StatusCode)
+		return result
+	}
+
+	result.Detail = fmt.Sprintf("unexpected status %d", resp.StatusCode)
+	return result
+}
+
+type expectation int
+
+const (
+	expectGeneric expectation = iota
+	expect204
+	expectSuccessTxt
+	expectConnectTest
+)
+
+func expectationFor(raw string) expectation {
+	lower := strings.ToLower(raw)
+	switch {
+	case strings.Contains(lower, "generate_204"):
+		return expect204
+	case strings.Contains(lower, "success.txt"):
+		return expectSuccessTxt
+	case strings.Contains(lower, "connecttest.txt"):
+		return expectConnectTest
+	default:
+		return expectGeneric
+	}
+}
+
+// sanitizeLocation reduces a redirect target to its host, bounded and free of
+// control characters, so portal-supplied data cannot inject into logs.
+func sanitizeLocation(loc string) string {
+	if loc == "" {
+		return "(none)"
+	}
+	var b strings.Builder
+	for _, r := range loc {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	cleaned := b.String()
+	// Extract host if parseable; relative redirects get no host.
+	if i := strings.Index(cleaned, "://"); i >= 0 {
+		rest := cleaned[i+3:]
+		if j := strings.IndexAny(rest, "/?#"); j >= 0 {
+			rest = rest[:j]
+		}
+		if at := strings.IndexByte(rest, '@'); at >= 0 {
+			rest = rest[at+1:]
+		}
+		if colon := strings.IndexByte(rest, ':'); colon >= 0 {
+			rest = rest[:colon]
+		}
+		cleaned = rest
+	} else {
+		cleaned = "" // relative redirect: no host to report
+	}
+	if len(cleaned) > 64 {
+		cleaned = cleaned[:64]
+	}
+	if cleaned == "" {
+		return "(none)"
+	}
+	return cleaned
+}
+
+func findPortalMarker(lowerBody string) string {
+	for _, marker := range portalMarkers {
+		if strings.Contains(lowerBody, marker) {
+			return marker
+		}
+	}
+	return ""
+}

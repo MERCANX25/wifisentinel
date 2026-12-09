@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# =============================================================================
+# wifiSentinel — Pre-Commit Hook (.githooks/pre-commit)
+#
+# Activate: git config core.hooksPath .githooks   (automated by `make install`)
+# Note: Local hooks can be bypassed with --no-verify; CI is the authoritative gate.
+# =============================================================================
+set -euo pipefail
+export LC_ALL=C
+
+echo "==> [Pre-Commit] Running checks..."
+
+# 0. Block private/local files (*.local, *.local.*) even when forced with `git add -f`.
+#    Templates (*.example.*) remain allowed.
+local_files="$(git diff --cached --name-only --diff-filter=ACMR | grep -E '(^|/)[^/]*\.local(\.[^/]*)?$' | grep -vE '\.example(\.[^/]*)?$' || true)"
+if [ -n "$local_files" ]; then
+    echo "ERROR: Private/local files cannot be committed:"
+    printf '  %s\n' $local_files
+    echo "Unstage them: git restore --staged <file>"
+    exit 1
+fi
+
+# Block secrets-bearing real files that are tracked (.env, config.yaml, etc.)
+blocked="$(git diff --cached --name-only --diff-filter=ACMR | grep -E '(^|/)(\.env(\.[^/]+)?|config\.yaml|plan\.md)$' | grep -vE '\.example\.[^/]+$|\.example$' || true)"
+if [ -n "$blocked" ]; then
+    echo "ERROR: Real local config / private plan cannot be committed:"
+    printf '  %s\n' $blocked
+    exit 1
+fi
+
+# Block binary artifacts (executables, archives, build outputs).
+if command -v file >/dev/null 2>&1; then
+    binaries=""
+    while IFS= read -r f; do
+        [ -f "$f" ] || continue
+        mime="$(file --mime "$f" | cut -d: -f2- || true)"
+        case "$mime" in
+            *application/x-executable*|*x-mach-binary*|*x-dosexec*|*application/x-sharedlib*|*application/x-archive*|*application/zip*|*application/gzip*)
+                binaries="$binaries $f" ;;
+        esac
+    done < <(git diff --cached --name-only --diff-filter=ACMR || true)
+    if [ -n "$binaries" ]; then
+        echo "ERROR: Binary artifact(s) staged:"
+        printf '  %s\n' $binaries
+        echo "Unstage them. Build outputs belong in dist/ (gitignored)."
+        exit 1
+    fi
+fi
+# Extension-based check (works without `file`)
+if git diff --cached --name-only --diff-filter=ACMR | grep -E '\.(exe|dll|so|dylib|bin|zip|tar|gz|tgz|7z)$'; then
+    echo "ERROR: Binary artifact(s) staged (extension)."
+    exit 1
+fi
+
+# Scan only ADDED lines in staged changes (excluding diff file headers)
+added="$(git diff --cached -U0 --no-color | grep -E '^\+' | grep -vE '^\+\+\+' || true)"
+
+# 1. Secret scanning: prefer gitleaks; fall back to basic regex with an explicit warning
+if command -v gitleaks >/dev/null 2>&1; then
+    gitleaks git --pre-commit --staged --redact --no-banner
+else
+    echo "WARNING: 'gitleaks' is not installed; running basic regex fallback only (easily bypassed). Mirror secret scanning in CI."
+    if grep -Eiq \
+        -e "(api[_-]?key|secret[_-]?key|access[_-]?key|private[_-]?key|aws_secret|password|token)[\"']?[[:space:]]*[:=][[:space:]]*[\"']?[A-Za-z0-9/+._-]{16,}" \
+        -e "-----BEGIN [A-Z ]*PRIVATE KEY-----" <<<"$added"; then
+        echo "ERROR: Potential secret detected in staged changes!"
+        echo "Inspect your diff: git diff --staged"
+        exit 1
+    fi
+fi
+
+# 2. Personal machine paths in added lines
+if grep -Eiq -e '/home/[a-z][a-z0-9_-]*' -e '/mnt/[A-Za-z]' -e '/Users/[a-z]' -e 'C:\\Users\\[A-Za-z]' <<<"$added"; then
+    echo "ERROR: Personal machine path detected in staged changes."
+    echo "Inspect your diff: git diff --staged"
+    exit 1
+fi
+
+# 3. Go formatting check for added/modified .go files
+if command -v gofmt >/dev/null 2>&1; then
+    go_files="$(git diff --cached --name-only --diff-filter=ACMR | grep '\.go$' || true)"
+    if [ -n "$go_files" ]; then
+        unformatted="$(gofmt -l $go_files || true)"
+        if [ -n "$unformatted" ]; then
+            echo "ERROR: gofmt check failed on staged Go files:"
+            printf '  %s\n' $unformatted
+            echo "Run: gofmt -w <files>"
+            exit 1
+        fi
+    fi
+fi
+
+echo "==> [Pre-Commit] All checks passed."

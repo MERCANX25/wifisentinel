@@ -1,0 +1,75 @@
+// Package wifi abstracts operating-system specific Wi-Fi control.
+package wifi
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+// Common adapter errors.
+var (
+	ErrLocationPermission = errors.New("location permission is required to read Wi-Fi details")
+	ErrNotSupported       = errors.New("operation is not supported on this platform")
+	ErrNoDevice           = errors.New("no wireless device found")
+)
+
+// LinkStatus is a read-only snapshot of the wireless link.
+type LinkStatus struct {
+	Device           string `json:"device"`
+	SSID             string `json:"ssid"`
+	BSSID            string `json:"bssid"`
+	RSSIDBM          int    `json:"rssi_dbm"`
+	IPv4             string `json:"ipv4"`
+	Gateway          string `json:"gateway"`
+	InterfaceUp      bool   `json:"interface_up"`
+	RadioOn          bool   `json:"radio_on"`
+	RFKillBlocked    bool   `json:"rfkill_blocked"`
+	Connected        bool   `json:"connected"`
+	PermissionDenied bool   `json:"permission_denied"`
+	Metered          bool   `json:"metered"`
+	L2Link           string `json:"l2_link"` // link-layer status (ok, no_device, permission_denied, error)
+	L3IP             string `json:"l3_ip"`   // IPv4 address availability (ok, no_ip, error)
+}
+
+// SavedProfile is a known Wi-Fi network.
+type SavedProfile struct {
+	Name        string `json:"name"`
+	SSID        string `json:"ssid"`
+	Priority    int    `json:"priority"`
+	Active      bool   `json:"active"`
+	Autoconnect bool   `json:"autoconnect"`
+	Metered     bool   `json:"metered"`
+	Security    string `json:"security"`
+}
+
+// Adapter is the OS-independent Wi-Fi control surface.
+type Adapter interface {
+	DetectDevice(ctx context.Context) (string, error)
+	Status(ctx context.Context, device string) (LinkStatus, error)
+	ListSavedProfiles(ctx context.Context) ([]SavedProfile, error)
+	VisibleSSIDs(ctx context.Context, device string) ([]string, error)
+	SetProfilePriority(ctx context.Context, ssid string, priority int) error
+	Connect(ctx context.Context, device, ssid string, timeout time.Duration) error
+	Disconnect(ctx context.Context, device string) error
+	ReconnectDevice(ctx context.Context, device string) error
+	RenewDHCP(ctx context.Context, device string) error
+	EnsureRadioOn(ctx context.Context) error
+	CycleRadio(ctx context.Context, device string) error
+	DisablePowerSave(ctx context.Context, device, ssid string) error
+}
+
+// New returns the adapter for the current platform.
+func New() Adapter { return newPlatformAdapter() }
+
+// ApproxDBMFromPercent converts a 0-100 signal percentage to an approximate
+// dBm value. Used only when the OS exposes percentages but not dBm.
+func ApproxDBMFromPercent(percent int) int {
+	if percent < 0 {
+		percent = 0
+	}
+	if percent > 100 {
+		percent = 100
+	}
+	return -100 + percent/2
+}

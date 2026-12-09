@@ -1,0 +1,43 @@
+# wifiSentinel - .gitignore
+# Secrets and real local config (NEVER tracked)
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+service-account*.json
+secrets/
+config.yaml
+
+# Project plan and private local notes (not for public history)
+plan.md
+*.local
+*.local.*
+!*.example.*
+
+# Go build outputs
+/wifisentinel
+/wifisentinel.exe
+*.exe
+*.test
+coverage.out
+cover.out
+/bin/
+/dist/
+/build/
+
+# Logs and temporary files
+/logs/
+*.log
+*.tmp
+*.swp
+*~
+
+# OS and editor leftovers
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/*
+!.vscode/extensions.json
