@@ -43,7 +43,7 @@ func (a *windowsAdapter) Status(ctx context.Context, device string) (LinkStatus,
 	}
 	status.SSID = block["ssid"]
 	status.BSSID = block["bssid"]
-	status.Connected = strings.Contains(strings.ToLower(block["state"]), "connected") && status.SSID != ""
+	status.Connected = isConnectedState(block["state"]) && status.SSID != ""
 	if pct := parsePercent(block["signal"]); pct >= 0 {
 		status.RSSIDBM = ApproxDBMFromPercent(pct)
 	}
@@ -74,11 +74,21 @@ func firstInterfaceBlock(out string) map[string]string {
 		return map[string]string{}
 	}
 	for _, block := range blocks {
-		if block["ssid"] != "" || strings.Contains(strings.ToLower(block["state"]), "connected") {
+		if block["ssid"] != "" || isConnectedState(block["state"]) {
 			return block
 		}
 	}
 	return blocks[0]
+}
+
+// isConnectedState reports whether a netsh "State"/"Durum" value means connected.
+// "disconnected" must not match.
+func isConnectedState(state string) bool {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "connected", "bağlı", "bağlandı":
+		return true
+	}
+	return false
 }
 
 // parseNetshInterfaces parses localized `netsh wlan show interfaces` output.
