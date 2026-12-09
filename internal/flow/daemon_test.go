@@ -86,8 +86,12 @@ func TestDaemonSingleInstance(t *testing.T) {
 	_ = paths.EnsureDirs()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	done := make(chan struct{})
+	// Stop the first daemon and wait for it to exit before t.TempDir cleanup;
+	// otherwise it may still write state files (seen on macOS CI).
+	defer func() { cancel(); <-done }()
 	go func() {
+		defer close(done)
 		_ = RunDaemon(ctx, Options{Cfg: cfg, Paths: paths, Adapter: mock, Logger: logx.Discard(), Device: "x"})
 	}()
 	time.Sleep(100 * time.Millisecond)

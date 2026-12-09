@@ -41,4 +41,5 @@ jobs:
       - name: Fallback release (no goreleaser) - build checksums + upload
         if: failure()
         shell: bash
-        run: echo "GoReleaser failed; see logs. Local fallback: make dist"
+        run: |
+          echo "GoReleaser failed; see logs. Local fallback: make dist"

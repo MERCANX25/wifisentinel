@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"runtime"
 	"testing"
 )
 
@@ -156,7 +157,8 @@ func TestSaveAtomic0600(t *testing.T) {
 		t.Fatal(err)
 	}
 	info, _ := os.Stat(tmp)
-	if info.Mode().Perm() != 0o600 {
+	// Windows has no POSIX permission bits; os.Stat reports 0666 there.
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode=%o", info.Mode().Perm())
 	}
 	cfg2, _, err := LoadFile(tmp)
